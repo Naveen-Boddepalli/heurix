@@ -13,6 +13,52 @@
 
 ---
 
+## Use It as a GitHub Action
+
+Fail a pull request when its workflows drift from the repository or have security issues. GitHub's Ubuntu and macOS runners already have the Python 3.10+ the action needs; Windows runners aren't supported.
+
+```yaml
+name: Heurix
+on: [push, pull_request]
+permissions:
+  contents: read
+jobs:
+  heurix:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+      - uses: Naveen-Boddepalli/heurix@c607dde9feb0f5b9805e3e3bc119d04ddaa0a94e  # v0.5.0
+```
+
+The examples pin v0.5.0 by its commit SHA, as `hx check --security` recommends for any third-party action; Dependabot keeps the SHA and its `# v0.5.0` comment up to date. You can also use the tag `@v0.5.0`, or `@v0` to follow every 0.x release. To show findings in the **Security → Code scanning** tab, write a SARIF report and upload it before failing the job:
+
+```yaml
+    permissions:
+      contents: read
+      security-events: write
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+      - id: heurix
+        uses: Naveen-Boddepalli/heurix@c607dde9feb0f5b9805e3e3bc119d04ddaa0a94e  # v0.5.0
+        with:
+          format: sarif
+          output-file: heurix.sarif
+          fail-on-findings: false
+      - uses: github/codeql-action/upload-sarif@v4
+        with:
+          sarif_file: heurix.sarif
+      - if: steps.heurix.outputs.exit-code != '0'
+        run: exit 1
+```
+
+All inputs (`path`, `security`, `format`, `output-file`, `fail-on-findings`, `version`) are described in [docs/drift-detection.md](docs/drift-detection.md#github-action).
+
+---
+
 ## Overview
 
 **Heurix** (CLI alias: `hx`) is an offline-capable, pure-logic codebase scanner and infrastructure YAML synthesizer. It inspects `.gitignore`-filtered repository files once via `RepoIndexer` into a strongly-typed Pydantic `ProjectContext` Intermediate Representation (IR), cross-references lockfiles, manifests, Dockerfiles, compose configurations, `.env` templates, and cloud deployment targets, and deterministically synthesizes schema-validated CI/CD workflows, Dependabot maintenance files, and Kubernetes manifests.
@@ -45,52 +91,6 @@
 | [pinact](https://github.com/suzuki-shunsuke/pinact), [ratchet](https://github.com/sethvargo/ratchet) | Pin action refs to commit SHAs | `hx pin` does the same for `.github/workflows/*.yml`, resolving tags with `git ls-remote` |
 
 Heurix also checks a workflow against the repo it lives in (`hx check` reports missing services, outdated runtime versions and package-manager mismatches), and generates Dependabot config and Kubernetes manifests from the same scan.
-
----
-
-## Use It as a GitHub Action
-
-Fail a pull request when its workflows drift from the repository or have security issues. GitHub's Ubuntu and macOS runners already have the Python 3.10+ the action needs; Windows runners aren't supported.
-
-```yaml
-name: Heurix
-on: [push, pull_request]
-permissions:
-  contents: read
-jobs:
-  heurix:
-    runs-on: ubuntu-latest
-    steps:
-      - uses: actions/checkout@v7
-        with:
-          persist-credentials: false
-      - uses: Naveen-Boddepalli/heurix@<commit-sha>  # v0.5.0
-```
-
-Pin the action to the release's commit SHA, as `hx check --security` recommends for any third-party action, or to the tag (`@v0.5.0`) if you prefer. To show findings in the **Security → Code scanning** tab, write a SARIF report and upload it before failing the job:
-
-```yaml
-    permissions:
-      contents: read
-      security-events: write
-    steps:
-      - uses: actions/checkout@v7
-        with:
-          persist-credentials: false
-      - id: heurix
-        uses: Naveen-Boddepalli/heurix@<commit-sha>  # v0.5.0
-        with:
-          format: sarif
-          output-file: heurix.sarif
-          fail-on-findings: false
-      - uses: github/codeql-action/upload-sarif@v4
-        with:
-          sarif_file: heurix.sarif
-      - if: steps.heurix.outputs.exit-code != '0'
-        run: exit 1
-```
-
-All inputs (`path`, `security`, `format`, `output-file`, `fail-on-findings`, `version`) are described in [docs/drift-detection.md](docs/drift-detection.md#github-action).
 
 ---
 
@@ -193,7 +193,7 @@ hx check --security --format sarif > heurix.sarif
 
 In GitHub Actions you can also use Heurix as an action; see [docs/drift-detection.md](docs/drift-detection.md#github-action) for its inputs:
 ```yaml
-- uses: Naveen-Boddepalli/heurix@<commit-sha>  # vX.Y.Z
+- uses: Naveen-Boddepalli/heurix@c607dde9feb0f5b9805e3e3bc119d04ddaa0a94e  # v0.5.0
   with:
     security: true
 ```

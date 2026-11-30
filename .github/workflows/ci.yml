@@ -17,6 +17,8 @@ on:
       - master
 jobs:
   test:
+    needs: changes  # @heurix:preserve
+    if: needs.changes.outputs.code == 'true'  # @heurix:preserve
     runs-on: ubuntu-latest
     timeout-minutes: 20
     strategy:
@@ -44,8 +46,49 @@ jobs:
         run: pytest -m "not perf" --cov=heurix --cov-report=term-missing:skip-covered
       - name: Run timing benchmarks (no coverage tracing)  # @heurix:preserve
         run: pytest -m perf
+  changes:
+    name: Detect changed files
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    outputs:
+      code: ${{ steps.filter.outputs.code }}
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1  # v7
+        with:
+          persist-credentials: false
+          fetch-depth: 0
+      # Docs, the site, Markdown and llms*.txt don't affect the package, so a change that only
+      # touches them skips the jobs below. Anything else, or an unknown base, runs everything.
+      - name: Check for changes outside docs, site and Markdown
+        id: filter
+        env:
+          EVENT_NAME: ${{ github.event_name }}
+          BEFORE_SHA: ${{ github.event.before }}
+        run: |
+          set -euo pipefail
+          if [ "$EVENT_NAME" = pull_request ]; then
+            base=HEAD^1  # first parent of the pull request's merge commit is the base branch
+          else
+            base="$BEFORE_SHA"
+          fi
+          if [ -z "$base" ] || ! git cat-file -e "$base^{commit}" 2>/dev/null; then
+            echo "No usable base commit; running every job."
+            echo "code=true" >> "$GITHUB_OUTPUT"
+            exit 0
+          fi
+          code=false
+          while IFS= read -r file; do
+            case "$file" in
+              docs/* | site/* | *.md | llms.txt | llms-full.txt) ;;
+              *) echo "Changed: $file"; code=true; break ;;
+            esac
+          done < <(git diff --name-only "$base" HEAD)
+          echo "code=$code" >> "$GITHUB_OUTPUT"
   quality:
     name: Format and type check
+    needs: changes
+    if: needs.changes.outputs.code == 'true'
     runs-on: ubuntu-latest
     timeout-minutes: 20
     steps:
@@ -68,6 +111,8 @@ jobs:
         run: hx check --security
   action:
     name: GitHub Action (action.yml)
+    needs: changes
+    if: needs.changes.outputs.code == 'true'
     runs-on: ubuntu-latest
     timeout-minutes: 10
     steps:
@@ -84,3 +129,23 @@ jobs:
         env:
           EXIT_CODE: ${{ steps.heurix.outputs.exit-code }}
         run: test "$EXIT_CODE" = 0
+  # The only check the main branch ruleset requires. It passes when every job above passed or was
+  # skipped because only docs changed, so docs-only pull requests can merge without the test suite.
+  ci-result:
+    name: CI result
+    if: always()
+    needs: [changes, test, quality, action]
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - name: Fail if any job failed or was cancelled
+        env:
+          RESULTS: ${{ join(needs.*.result, ' ') }}
+        run: |
+          echo "Job results: $RESULTS"
+          for result in $RESULTS; do
+            case "$result" in
+              success | skipped) ;;
+              *) exit 1 ;;
+            esac
+          done

@@ -48,6 +48,52 @@ Heurix also checks a workflow against the repo it lives in (`hx check` reports m
 
 ---
 
+## Use It as a GitHub Action
+
+Fail a pull request when its workflows drift from the repository or have security issues. GitHub's Ubuntu and macOS runners already have the Python 3.10+ the action needs; Windows runners aren't supported.
+
+```yaml
+name: Heurix
+on: [push, pull_request]
+permissions:
+  contents: read
+jobs:
+  heurix:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+      - uses: Naveen-Boddepalli/heurix@<commit-sha>  # v0.5.0
+```
+
+Pin the action to the release's commit SHA, as `hx check --security` recommends for any third-party action, or to the tag (`@v0.5.0`) if you prefer. To show findings in the **Security → Code scanning** tab, write a SARIF report and upload it before failing the job:
+
+```yaml
+    permissions:
+      contents: read
+      security-events: write
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+      - id: heurix
+        uses: Naveen-Boddepalli/heurix@<commit-sha>  # v0.5.0
+        with:
+          format: sarif
+          output-file: heurix.sarif
+          fail-on-findings: false
+      - uses: github/codeql-action/upload-sarif@v4
+        with:
+          sarif_file: heurix.sarif
+      - if: steps.heurix.outputs.exit-code != '0'
+        run: exit 1
+```
+
+All inputs (`path`, `security`, `format`, `output-file`, `fail-on-findings`, `version`) are described in [docs/drift-detection.md](docs/drift-detection.md#github-action).
+
+---
+
 ## Installation & Deployment
 
 ### 1. Install via PyPI

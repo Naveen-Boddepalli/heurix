@@ -2,7 +2,9 @@
 
 All notable changes to Heurix (`hx`) are documented here.
 
-## Unreleased
+## 0.5.0 — 2026-11-30
+
+Upgrading: `hx check` reports the same drift as before unless you add `--security`. One new error can appear: in a repository with `.github/workflows/actions.lock`, `hx check` now fails when a locked workflow uses an action that has no lock entry, because GitHub would fail that run anyway. This release is also the first one you can use as a GitHub Action (`uses: Naveen-Boddepalli/heurix@<commit-sha>  # v0.5.0`).
 
 ### Added — workflow security audit
 - **`hx check --security` audits every workflow.** It reports `permissions: write-all` and jobs running with the default token, third-party actions and reusable workflows not pinned to a commit SHA, `pull_request_target` and `workflow_run` triggers, checking out pull request code in them, template injection of attacker-controlled values (`${{ github.event.issue.title }}`, commit messages, `github.head_ref`) into scripts, `actions/checkout` keeping the job token, and `secrets: inherit`. Rule IDs match zizmor's, and `# hx: ignore[rule-id]` or `# zizmor: ignore[rule-id]` on a line silences that finding. Heurix's generated workflows have no findings except third-party tags, which `hx pin` clears.

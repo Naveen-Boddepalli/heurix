@@ -205,6 +205,11 @@ class CiStepsPolicy(_PolicyBase):
 class CiPolicy(_PolicyBase):
     include_dependabot: bool = True
     include_k8s: bool | None = None
+    # Generate deploy jobs for detected targets (Vercel, Firebase, Netlify). Turn off when
+    # the host builds from Git itself or the workflow already has its own deploy job.
+    include_deploy: bool = True
+    # Branch that push/pull_request trigger on and deploy jobs run from. Unset, workflows
+    # trigger on both main and master.
     default_branch: _NonEmptyStr = "main"
     pin_actions: bool = True
     action_shas: dict[str, str] = Field(default_factory=dict)

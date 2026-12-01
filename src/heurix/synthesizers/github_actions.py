@@ -1176,7 +1176,11 @@ class GitHubActionsSynthesizer(BaseSynthesizer):
 
         default_branch = policy.ci.default_branch
         trigger_branches: list[str] = []
-        for branch in (default_branch, "main", "master"):
+        # An explicit default_branch is the only branch; without one, cover both common names.
+        candidates = (
+            (default_branch,) if "default_branch" in policy.ci.model_fields_set else (default_branch, "main", "master")
+        )
+        for branch in candidates:
             if branch not in trigger_branches:
                 trigger_branches.append(branch)
 
@@ -1363,7 +1367,8 @@ class GitHubActionsSynthesizer(BaseSynthesizer):
 
         deploy_needs: Any = test_job_ids[0] if test_job_ids == ["test"] else list(test_job_ids)
         deploy_if = f"github.ref == 'refs/heads/{default_branch}' && github.event_name == 'push'"
-        jobs_vm.update(_build_deploy_jobs_vm(context, deploy_needs, deploy_if, action_shas, policy, units))
+        if policy.ci.include_deploy:
+            jobs_vm.update(_build_deploy_jobs_vm(context, deploy_needs, deploy_if, action_shas, policy, units))
 
         for job_vm in jobs_vm.values():
             job_vm.setdefault("timeout-minutes", policy.ci.timeout_minutes)

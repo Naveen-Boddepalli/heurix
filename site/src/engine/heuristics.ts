@@ -421,7 +421,7 @@ function detectNode(indexer: VirtualRepoIndexer, context: ProjectContext): void 
 
   context.explain_log.push('Analyzing Node.js / JavaScript / TypeScript ecosystem...');
 
-  let nodeVersion = '20.x';
+  let nodeVersion = '24.x'; // Active LTS; Node 20 is end of life
   let versionSource = 'default';
 
   const nvmrc = indexer.readText('.nvmrc');

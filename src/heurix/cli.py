@@ -644,8 +644,9 @@ non_destructive = true
 [ci]
 include_dependabot = true
 include_k8s = __INCLUDE_K8S__  # also controls whether `hx check` verifies k8s/ manifests
-# default_branch = "main"
-# pin_actions = true
+# include_deploy = true  # deploy jobs for detected Vercel, Firebase and Netlify targets
+# default_branch = "main"  # trigger on this branch only (unset: main and master)
+# pin_actions = true     # use the commit SHAs listed in [ci.action_shas]; run `hx pin` to pin every action
 # harden = true          # add permissions, concurrency, job timeouts and persist-credentials: false to an existing ci.yml
 # timeout_minutes = 60   # timeout-minutes for generated jobs
 # paths_ignore = ["docs/**", "**/*.md"]  # skip CI when only these files change

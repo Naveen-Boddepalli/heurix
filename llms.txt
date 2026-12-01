@@ -32,7 +32,7 @@ hx check
 ## Docs
 
 - [Getting started](https://github.com/Naveen-Boddepalli/heurix/blob/main/docs/getting-started.md): install via pip/pipx/curl/Docker, run `hx scan`, preview with `--dry-run`, configure `.heurix.toml`
-- [Deep heuristics matrix](https://github.com/Naveen-Boddepalli/heurix/blob/main/docs/heuristics.md): Python (`uv`, `poetry`, `pip`), Node (`pnpm`, `yarn`, `bun`, `npm`, monorepos), Rust, Go, C++, Docker/Compose, Env secrets, Vercel & Firebase
+- [Deep heuristics matrix](https://github.com/Naveen-Boddepalli/heurix/blob/main/docs/heuristics.md): Python (`uv`, `poetry`, `pip`), Node (`pnpm`, `yarn`, `bun`, `npm`, monorepos), Rust, Go, C++, Docker/Compose, Env secrets, Vercel, Firebase & Netlify
 - [CLI reference](https://github.com/Naveen-Boddepalli/heurix/blob/main/docs/cli-reference.md): `hx generate`, `hx diff`, `hx check`, `hx pin`, `hx scan`, `hx init`, flags, and exit codes
 - [Non-destructive smart merge](https://github.com/Naveen-Boddepalli/heurix/blob/main/docs/smart-merge.md): `ruamel.yaml` AST merging and `# @heurix:preserve` directives
 - [CI/CD and Kubernetes outputs](https://github.com/Naveen-Boddepalli/heurix/blob/main/docs/kubernetes-and-ci.md): `.github/workflows/ci.yml`, `.github/dependabot.yml`, `k8s/deployment.yaml`, `service.yaml`, `ingress.yaml`, `kind-config.yaml`

@@ -1,15 +1,23 @@
 """
-Cloud Deployment Targets Detector (Vercel, Firebase, etc.).
+Cloud Deployment Targets Detector (Vercel, Firebase, Netlify).
 """
 
 from __future__ import annotations
 
 import json
+import sys
 from typing import Any
 
 from heurix.core.context import DeploymentTarget, ProjectContext
 from heurix.core.indexer import RepoIndexer
 from heurix.detectors.base import BaseDetector
+
+if sys.version_info >= (3, 11):
+    import tomllib
+else:
+    import tomli as tomllib
+
+NETLIFY_SECRETS = ["NETLIFY_AUTH_TOKEN", "NETLIFY_SITE_ID"]
 
 
 def _read_json_object(indexer: RepoIndexer, context: ProjectContext, path: str) -> dict[str, Any]:
@@ -28,6 +36,18 @@ def _read_json_object(indexer: RepoIndexer, context: ProjectContext, path: str) 
     return data
 
 
+def _read_toml_object(indexer: RepoIndexer, context: ProjectContext, path: str) -> dict[str, Any]:
+    """Parse `path` as TOML; warn and return {} if it is invalid."""
+    raw = indexer.read_text(path) or ""
+    if not raw.strip():
+        return {}
+    try:
+        return tomllib.loads(raw)
+    except (tomllib.TOMLDecodeError, ValueError) as e:
+        context.add_warning(f"Could not parse {path} ({e}); its settings were ignored.")
+        return {}
+
+
 def _str_or_none(value: Any) -> str | None:
     """Return `value` if it is a non-empty string, else None."""
     return value if isinstance(value, str) and value.strip() else None
@@ -35,7 +55,7 @@ def _str_or_none(value: Any) -> str | None:
 
 class CloudDetector(BaseDetector):
     """
-    Detects cloud deployment targets such as Vercel and Firebase,
+    Detects cloud deployment targets such as Vercel, Firebase and Netlify,
     extracting project metadata, build hooks, and required CI secrets.
     """
 
@@ -49,6 +69,7 @@ class CloudDetector(BaseDetector):
             ".vercel",
             "firebase.json",
             ".firebaserc",
+            "netlify.toml",
         ]
         return any(indexer.has_file(f) for f in indicators)
 
@@ -129,3 +150,40 @@ class CloudDetector(BaseDetector):
             )
             context.deployment_targets.append(target)
             context.add_explain(f"Detected Firebase target (project: '{project_id}', features: {features})")
+
+        # 3. Detect Netlify
+        if indexer.has_file("netlify.toml"):
+            netlify_config = _read_toml_object(indexer, context, "netlify.toml")
+            build = netlify_config.get("build")
+            build = build if isinstance(build, dict) else {}
+            functions_dir = _str_or_none(build.get("functions"))
+            features = ["hosting"]
+            if functions_dir or "functions" in netlify_config or any(
+                f.startswith("netlify/functions/") for f in indexer.files
+            ):
+                features.append("functions")
+            if "edge_functions" in netlify_config or any(f.startswith("netlify/edge-functions/") for f in indexer.files):
+                features.append("edge-functions")
+
+            for s in NETLIFY_SECRETS:
+                if s not in context.required_secrets:
+                    context.required_secrets.append(s)
+
+            # `netlify deploy --build` runs [build].command and publishes [build].publish, the
+            # same build Netlify's own Git integration would run.
+            target = DeploymentTarget(
+                platform="netlify",
+                config_file="netlify.toml",
+                project_id=context.repo_name,
+                features=features,
+                deploy_cmd="netlify deploy --build --prod",
+                preview_deploy_cmd="netlify deploy --build",
+                required_secrets=list(NETLIFY_SECRETS),
+            )
+            context.deployment_targets.append(target)
+            build_cmd = _str_or_none(build.get("command"))
+            publish = _str_or_none(build.get("publish"))
+            context.add_explain(
+                f"Detected Netlify target (build: {build_cmd or 'none'}, publish: {publish or 'base directory'}, "
+                f"features: {features})"
+            )

@@ -2,6 +2,24 @@
 
 All notable changes to Heurix (`hx`) are documented here.
 
+## Unreleased
+
+Upgrading: a repository with no Node version file now gets Node `24.x` instead of the end-of-life `20.x`; add `.nvmrc` to keep another version. A repository with `netlify.toml` gains a `deploy_netlify` job; set `[ci] include_deploy = false` if Netlify already builds from Git. With `default_branch` set explicitly, new workflows trigger on that branch only (an existing `on:` block is kept as you wrote it).
+
+### Added
+- **Netlify deploys.** `netlify.toml` is detected as a deployment target (with functions and edge functions noted), adds the `NETLIFY_AUTH_TOKEN` and `NETLIFY_SITE_ID` secrets, and gets a `deploy_netlify` job that sets up the root Node project and runs `npx netlify-cli@27 deploy --build --prod` after the test jobs pass on the default branch.
+- **`[ci] include_deploy`** (default `true`) turns generated deploy jobs off, for hosts that build from Git or workflows with their own deploy job.
+- **More Node version sources:** `.tool-versions` (`nodejs` or `node`, as the README already promised) and `NODE_VERSION` in `netlify.toml` `[build.environment]`. An `.nvmrc` Heurix can't read (`lts/*`) now falls through to the next source instead of the default.
+
+### Changed
+- **Node defaults to `24.x`**, the current Active LTS line. Node 20 reached end of life in April 2026.
+- **Playwright installs only the browsers the tests launch.** Heurix reads `browserName`, `channel`, `devices[...]` and `chromium/firefox/webkit.launch` from `playwright.config.*` and from the files the E2E script runs. `chromium.launch({ channel: 'chrome' })` installs `chrome` only. With nothing named, every browser is installed as before.
+- **An explicit `default_branch` is the only trigger branch.** `main` and `master` are both used only when it isn't set.
+- The `hx init` template explains that `pin_actions` applies `[ci.action_shas]` and that `hx pin` pins every action.
+
+### Fixed
+- **Comments above preserved steps and custom jobs were lost on `hx generate`.** Only the `# @heurix:preserve` line came back; the comment lines after it, comments above a generated step, and the whole comment block above a custom job were dropped when the item before them was regenerated. They are now kept above the step or job they describe, along with comments just inside a job.
+
 ## 0.5.0 — 2026-11-30
 
 Upgrading: `hx check` reports the same drift as before unless you add `--security`. One new error can appear: in a repository with `.github/workflows/actions.lock`, `hx check` now fails when a locked workflow uses an action that has no lock entry, because GitHub would fail that run anyway. This release is also the first one you can use as a GitHub Action (`uses: Naveen-Boddepalli/heurix@<commit-sha>  # v0.5.0`).

@@ -79,7 +79,7 @@ include_k8s = true
 
 [overrides]
 # python = "3.12"
-# node = "20.x"
+# node = "24.x"
 ```
 
 ### CI path filters

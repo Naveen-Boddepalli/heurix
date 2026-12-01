@@ -19,14 +19,14 @@ Heurix uses eight modular, deterministic detectors (`BaseDetector` subclasses) t
 ## 2. Node.js / TypeScript (`NodeDetector`)
 
 - **Trigger signals:** `package.json`, `.nvmrc`, `.node-version`, `pnpm-lock.yaml`, `yarn.lock`, `bun.lockb`.
-- **Version pinning:** Checks `.nvmrc`, `.node-version`, and `package.json` `engines.node`. Defaults to `20.x`.
+- **Version pinning:** Checks `.nvmrc`, `.node-version`, `.tool-versions` (`nodejs` or `node`), `package.json` `engines.node`, then `NODE_VERSION` in `netlify.toml` `[build.environment]`. Defaults to `24.x`, the current Active LTS line.
 - **Package managers:**
   - `pnpm-lock.yaml` → `pnpm i --frozen-lockfile` (`pnpm/action-setup@v6` + `cache: 'pnpm'`)
   - `yarn.lock` → `yarn install --frozen-lockfile` (`cache: 'yarn'`)
   - `bun.lockb` / `bun.lock` → `bun install --frozen-lockfile` (`oven-sh/setup-bun@v2`)
   - `package-lock.json` → `npm ci` (`cache: 'npm'`)
 - **Monorepo topology:** Detects `pnpm-workspace.yaml`, `turbo.json`, `nx.json`, or `package.json` `workspaces`, enumerating sub-packages and adding path triggers & Dependabot directories.
-- **Frameworks, test runners & services:** `Next.js`, `Express`, `NestJS`, `Vite`, `Nuxt`; `vitest`, `jest`, `playwright`; infers `postgres` (from `pg`, `prisma`, `typeorm`), `redis` (from `ioredis`, `redis`, `bullmq`), and `mongodb` (from `mongoose`, `mongodb`).
+- **Frameworks, test runners & services:** `Next.js`, `Express`, `NestJS`, `Vite`, `Nuxt`; `vitest`, `jest`, `playwright` (the generated job installs only the browsers named by `browserName`, `channel`, `devices[...]` or `chromium/firefox/webkit.launch` in `playwright.config.*` or the files the E2E script runs, or every browser when none is named); infers `postgres` (from `pg`, `prisma`, `typeorm`), `redis` (from `ioredis`, `redis`, `bullmq`), and `mongodb` (from `mongoose`, `mongodb`).
 
 ## 3. Rust (`RustDetector`)
 
@@ -61,4 +61,5 @@ Heurix uses eight modular, deterministic detectors (`BaseDetector` subclasses) t
 ## 8. Cloud Deployment Targets (`CloudDetector`)
 
 - **Vercel:** Detects `vercel.json` or `.vercel`, extracts project metadata and serverless `api/` presence, adds `VERCEL_TOKEN`, `VERCEL_ORG_ID`, `VERCEL_PROJECT_ID` secrets, and synthesizes a `deploy_vercel` job using `amondnet/vercel-action@v25` on pushes to `main`.
+- **Netlify:** Detects `netlify.toml`, notes functions and edge functions, adds `NETLIFY_AUTH_TOKEN` and `NETLIFY_SITE_ID`, and synthesizes `deploy_netlify`: it sets up the root Node project and runs `npx netlify-cli@27 deploy --build --prod`, the same build Netlify's own Git builds run. If Netlify already builds from Git, set `[ci] include_deploy = false`.
 - **Firebase:** Detects `firebase.json` or `.firebaserc`, extracts `projectId` and active features (`hosting`, `functions`, `firestore`, `storage`, `emulators`, `remoteconfig`), adds `FIREBASE_SERVICE_ACCOUNT`, and synthesizes `deploy_firebase` via `FirebaseExtended/action-hosting-deploy@v0`.

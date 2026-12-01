@@ -6,6 +6,7 @@ from __future__ import annotations
 
 import json
 import re
+import sys
 from collections.abc import Sequence
 from typing import Any
 
@@ -14,6 +15,16 @@ from heurix.core.indexer import RepoIndexer
 from heurix.core.monorepo import discover_monorepo_topology
 from heurix.detectors.base import BaseDetector
 from heurix.detectors.python_detector import _extract_pg_credentials
+
+if sys.version_info >= (3, 11):
+    import tomllib
+else:
+    import tomli as tomllib
+
+# Used when nothing in the repo names a Node version: the current Active LTS line.
+# Node 20 reached end of life in April 2026; Node 24 is Active LTS until October 2026
+# and in maintenance until April 2028.
+DEFAULT_NODE_VERSION = "24.x"
 
 NODE_MOCK_SERVICES = {"redis-mock", "ioredis-mock", "pg-mem"}
 SQLITE_ADAPTERS = {"sqlite3", "better-sqlite3", "sqlite", "@libsql/client", "sql.js"}
@@ -43,6 +54,46 @@ _ROOT_INDICATORS = (
 
 def _join(base_dir: str, fname: str) -> str:
     return fname if base_dir == "." else f"{base_dir}/{fname}"
+
+
+def _parse_node_version(raw: str) -> str | None:
+    """'v22.11.0' -> '22.11.0', '24' -> '24.x', 'lts/*' or garbage -> None."""
+    cleaned = raw.strip().lstrip("v")
+    match_full = re.match(r"(\d+\.\d+(?:\.\d+)?)", cleaned)
+    if match_full:
+        return match_full.group(1)
+    match_major = re.match(r"(\d+)\b", cleaned)
+    return f"{match_major.group(1)}.x" if match_major else None
+
+
+def _tool_versions_node(content: str) -> str | None:
+    """Node version from an asdf/mise .tool-versions file ('nodejs 22.11.0' or 'node 22')."""
+    for line in content.splitlines():
+        parts = line.split("#", 1)[0].split()
+        if len(parts) >= 2 and parts[0] in ("nodejs", "node"):
+            return _parse_node_version(parts[1])
+    return None
+
+
+def _netlify_node_version(indexer: RepoIndexer, base_dir: str) -> str | None:
+    """NODE_VERSION from netlify.toml [build.environment], when the Netlify build runs in base_dir."""
+    content = indexer.read_text("netlify.toml") if indexer.has_file("netlify.toml") else None
+    if not content:
+        return None
+    try:
+        data = tomllib.loads(content)
+    except (tomllib.TOMLDecodeError, ValueError):
+        return None
+    build = data.get("build")
+    if not isinstance(build, dict):
+        return None
+    netlify_base = build.get("base")
+    netlify_base = netlify_base.strip().strip("/").removeprefix("./") if isinstance(netlify_base, str) else ""
+    if (netlify_base or ".") != base_dir:
+        return None
+    env = build.get("environment")
+    value = env.get("NODE_VERSION") if isinstance(env, dict) else None
+    return _parse_node_version(str(value)) if isinstance(value, (str, int)) else None
 
 
 def _extract_engines_node_matrix(engine_spec: Any) -> list[str]:
@@ -234,6 +285,72 @@ def _detect_node_e2e_runner(
     return e2e_runner, e2e_cmd
 
 
+_PW_LAUNCH_RE = re.compile(r"\b(chromium|firefox|webkit)\s*\.\s*launch")
+_PW_BROWSER_NAME_RE = re.compile(r"browserName\s*:\s*['\"`](chromium|firefox|webkit)['\"`]")
+_PW_CHANNEL_RE = re.compile(r"channel\s*:\s*['\"`]((?:chrome|msedge)(?:-beta|-dev|-canary)?|chromium)['\"`]")
+_PW_DEVICE_RE = re.compile(r"devices\s*\[\s*['\"`]([^'\"`]+)['\"`]\s*\]")
+_SCRIPT_FILE_RE = re.compile(r"(?:^|[\s=])((?:\./)?[\w@][\w@./-]*\.(?:mjs|cjs|js|mts|cts|ts))(?=$|[\s;&|)])")
+_PW_BROWSER_ORDER = (
+    "chromium",
+    "chrome",
+    "chrome-beta",
+    "chrome-dev",
+    "chrome-canary",
+    "msedge",
+    "msedge-beta",
+    "msedge-dev",
+    "msedge-canary",
+    "firefox",
+    "webkit",
+)
+
+
+def _device_browser(device: str) -> str:
+    """Playwright device descriptor name -> the browser it runs on."""
+    lowered = device.lower()
+    if "firefox" in lowered:
+        return "firefox"
+    if "safari" in lowered or "iphone" in lowered or "ipad" in lowered:
+        return "webkit"
+    if "edge" in lowered:
+        return "msedge"
+    return "chromium"
+
+
+def _detect_playwright_browsers(
+    indexer: RepoIndexer, base_dir: str, scripts: dict[str, Any], e2e_cmd: str | None
+) -> list[str]:
+    """
+    Browsers the Playwright tests launch, read from playwright.config.* and from the files the
+    E2E script runs (`node e2e/check.mjs`). Empty when nothing names a browser, so CI keeps
+    installing every default browser.
+    """
+    sources = [_join(base_dir, f"playwright.config.{ext}") for ext in ("ts", "js", "mts", "mjs", "cts", "cjs")]
+    script_key = e2e_cmd.rsplit(" ", 1)[-1] if e2e_cmd and " run " in f" {e2e_cmd} " else None
+    script_val = scripts.get(script_key) if script_key else None
+    if isinstance(script_val, str):
+        for match in _SCRIPT_FILE_RE.finditer(script_val):
+            sources.append(_join(base_dir, match.group(1).removeprefix("./")))
+
+    named: set[str] = set()
+    launched: set[str] = set()
+    channels: set[str] = set()
+    for path in sources:
+        if not indexer.has_file(path):
+            continue
+        text = indexer.read_text(path) or ""
+        named.update(_PW_BROWSER_NAME_RE.findall(text))
+        named.update(_device_browser(d) for d in _PW_DEVICE_RE.findall(text))
+        launched.update(_PW_LAUNCH_RE.findall(text))
+        channels.update(_PW_CHANNEL_RE.findall(text))
+
+    browsers = named | channels
+    # `chromium.launch({ channel: 'chrome' })` runs branded Chrome, not Playwright's Chromium.
+    branded = {c for c in channels if c != "chromium"}
+    browsers |= {b for b in launched if not (b == "chromium" and branded)}
+    return [b for b in _PW_BROWSER_ORDER if b in browsers]
+
+
 class NodeDetector(BaseDetector):
     @property
     def name(self) -> str:
@@ -250,7 +367,7 @@ class NodeDetector(BaseDetector):
         context: ProjectContext,
         base_dir: str,
         root_pm: str = "npm",
-        root_version: str = "20.x",
+        root_version: str = DEFAULT_NODE_VERSION,
         root_lockfile: str | None = None,
         *,
         root_version_source: str = "default",
@@ -264,31 +381,19 @@ class NodeDetector(BaseDetector):
         scope_label = f" in {base_dir}" if base_dir != "." else ""
 
         # 1. Determine Node Version
-        node_version = "20.x"
+        node_version = DEFAULT_NODE_VERSION
         version_source = "default"
 
-        nvmrc_path = _join(base_dir, ".nvmrc")
-        node_ver_path = _join(base_dir, ".node-version")
-        if indexer.has_file(nvmrc_path):
-            raw = (indexer.read_text(nvmrc_path) or "").strip().lstrip("v")
-            match_full = re.search(r"^(\d+\.\d+(?:\.\d+)?)", raw)
-            match_major = re.search(r"^(\d+)", raw)
-            if match_full:
-                node_version = match_full.group(1)
-                version_source = ".nvmrc"
-            elif match_major:
-                node_version = f"{match_major.group(1)}.x"
-                version_source = ".nvmrc"
-        elif indexer.has_file(node_ver_path):
-            raw = (indexer.read_text(node_ver_path) or "").strip().lstrip("v")
-            match_full = re.search(r"^(\d+\.\d+(?:\.\d+)?)", raw)
-            match_major = re.search(r"^(\d+)", raw)
-            if match_full:
-                node_version = match_full.group(1)
-                version_source = ".node-version"
-            elif match_major:
-                node_version = f"{match_major.group(1)}.x"
-                version_source = ".node-version"
+        for fname in (".nvmrc", ".node-version", ".tool-versions"):
+            path = _join(base_dir, fname)
+            if not indexer.has_file(path):
+                continue
+            content = indexer.read_text(path) or ""
+            parsed_version = _tool_versions_node(content) if fname == ".tool-versions" else _parse_node_version(content)
+            if parsed_version:
+                node_version = parsed_version
+                version_source = fname
+                break
 
         # 2. Parse package.json
         pkg_data: dict[str, Any] = {}
@@ -319,6 +424,9 @@ class NodeDetector(BaseDetector):
                 if match:
                     node_version = f"{match.group(1)}.x"
                     version_source = "package.json (engines)"
+            elif (netlify_version := _netlify_node_version(indexer, base_dir)) is not None:
+                node_version = netlify_version
+                version_source = "netlify.toml"
             elif base_dir != "." and root_version_source != "default":
                 node_version = root_version
                 version_source = root_version_source
@@ -483,6 +591,11 @@ class NodeDetector(BaseDetector):
         e2e_test_runner, e2e_cmd = _detect_node_e2e_runner(indexer, base_dir, deps, scripts, package_manager)
         if e2e_test_runner:
             context.add_explain(f"Detected E2E Test Runner{scope_label}: {e2e_test_runner} ({e2e_cmd})")
+        playwright_browsers = (
+            _detect_playwright_browsers(indexer, base_dir, scripts, e2e_cmd) if e2e_test_runner == "playwright" else []
+        )
+        if playwright_browsers:
+            context.add_explain(f"Detected Playwright browsers{scope_label}: {', '.join(playwright_browsers)}")
 
         lang_ctx = LanguageContext(
             language="node",
@@ -496,6 +609,7 @@ class NodeDetector(BaseDetector):
             unit_test_runner=unit_test_runner,
             e2e_test_runner=e2e_test_runner,
             e2e_cmd=e2e_cmd,
+            playwright_browsers=playwright_browsers,
             working_dir=base_dir,
             framework=framework,
             confidence=0.95,
@@ -525,6 +639,7 @@ class NodeDetector(BaseDetector):
                     unit_test_runner=unit_test_runner,
                     e2e_test_runner=e2e_test_runner,
                     e2e_cmd=e2e_cmd,
+                    playwright_browsers=playwright_browsers,
                     framework=framework,
                     cache_dependency_path=cache_dependency_path,
                     package_manager_spec_file=package_manager_spec_file,

@@ -39,6 +39,9 @@ ACTION_VERSIONS: dict[str, str] = {
     "FirebaseExtended/action-hosting-deploy": "v0",
 }
 
+# netlify-cli major version used by the Netlify deploy job (`npx netlify-cli@<major>`).
+NETLIFY_CLI_VERSION = "27"
+
 # One run per branch or PR. A new push cancels a superseded pull-request run, but never a run
 # on a pushed branch, so a deploy job on the default branch is never cut off midway.
 WORKFLOW_CONCURRENCY: dict[str, str] = {
@@ -88,6 +91,7 @@ class _BuildUnit:
     e2e_test_runner: str | None = None
     e2e_cmd: str | None = None
     package_manager_spec_file: str | None = None
+    playwright_browsers: tuple[str, ...] = ()
     # Directory holding this crate's target/ (repo root for Cargo workspace members)
     cargo_target_root: str | None = None
 
@@ -175,6 +179,7 @@ def _collect_build_units(context: ProjectContext) -> list[_BuildUnit]:
                 unit_test_runner=pkg.unit_test_runner,
                 e2e_test_runner=pkg.e2e_test_runner,
                 e2e_cmd=pkg.e2e_cmd,
+                playwright_browsers=tuple(pkg.playwright_browsers),
                 package_manager_spec_file=pkg.package_manager_spec_file,
             )
         )
@@ -213,6 +218,7 @@ def _collect_build_units(context: ProjectContext) -> list[_BuildUnit]:
                 unit_test_runner=lang.unit_test_runner,
                 e2e_test_runner=lang.e2e_test_runner,
                 e2e_cmd=lang.e2e_cmd,
+                playwright_browsers=tuple(lang.playwright_browsers),
                 package_manager_spec_file=lang.package_manager_spec_file,
             )
         )
@@ -486,20 +492,23 @@ def _build_step_env(
 
 
 def _playwright_install_cmd(unit: _BuildUnit) -> str:
-    """Return ecosystem-appropriate Playwright browser installation command."""
+    """Ecosystem-appropriate Playwright install command, limited to the browsers the tests launch."""
     if unit.language == "python":
         if unit.package_manager == "uv":
-            return "uv run playwright install --with-deps"
-        if unit.package_manager == "poetry":
-            return "poetry run playwright install --with-deps"
-        return "playwright install --with-deps"
-    if unit.package_manager == "pnpm":
-        return "pnpm exec playwright install --with-deps"
-    if unit.package_manager == "yarn":
-        return "yarn playwright install --with-deps"
-    if unit.package_manager == "bun":
-        return "bunx playwright install --with-deps"
-    return "npx playwright install --with-deps"
+            base = "uv run playwright install --with-deps"
+        elif unit.package_manager == "poetry":
+            base = "poetry run playwright install --with-deps"
+        else:
+            base = "playwright install --with-deps"
+    elif unit.package_manager == "pnpm":
+        base = "pnpm exec playwright install --with-deps"
+    elif unit.package_manager == "yarn":
+        base = "yarn playwright install --with-deps"
+    elif unit.package_manager == "bun":
+        base = "bunx playwright install --with-deps"
+    else:
+        base = "npx playwright install --with-deps"
+    return " ".join((base, *unit.playwright_browsers))
 
 
 def _build_e2e_steps(unit: _BuildUnit, step_env: dict[str, str]) -> list[dict[str, Any]]:
@@ -1023,11 +1032,68 @@ def _build_deploy_jobs_vm(
     deploy_if: str,
     action_shas: dict[str, str],
     policy: HeurixPolicy,
+    units: Sequence[_BuildUnit] = (),
 ) -> dict[str, dict[str, Any]]:
     """Build deployment job view-models for detected cloud deployment targets."""
     deploy_jobs: dict[str, dict[str, Any]] = {}
     for target in getattr(context, "deployment_targets", []):
-        if target.platform == "vercel":
+        if target.platform == "netlify":
+            job_policy = policy.jobs.get("deploy_netlify")
+            pre_steps = [
+                _convert_custom_step_vm(s, action_shas, policy.ci.pin_actions)
+                for s in (job_policy.pre_steps if job_policy else ())
+            ]
+            post_steps = [
+                _convert_custom_step_vm(s, action_shas, policy.ci.pin_actions)
+                for s in (job_policy.post_steps if job_policy else ())
+            ]
+            runs_on = _resolve_job_runner_override(policy, "deploy_netlify") or "ubuntu-latest"
+            # Netlify's build needs the project's dependencies, so set up the root Node project
+            # first. A plain static site (no package.json) only needs the checkout: the runner's
+            # preinstalled Node runs netlify-cli.
+            node_unit = next((u for u in units if u.language == "node" and u.working_dir == "."), None)
+            if node_unit is not None:
+                setup_steps = _build_runtime_setup_steps(
+                    node_unit,
+                    action_shas=action_shas,
+                    effective_version=node_unit.runtime_version,
+                    effective_runs_on=runs_on,
+                    ver_matrix=(),
+                    job_id="deploy_netlify",
+                    action_versions=policy.ci.action_versions,
+                )
+            else:
+                setup_steps = [
+                    _build_action_step_vm(
+                        "Checkout repository",
+                        "actions/checkout",
+                        action_shas,
+                        action_versions=policy.ci.action_versions,
+                    )
+                ]
+            deploy_jobs["deploy_netlify"] = {
+                "name": "Deploy to Netlify",
+                "needs": deploy_needs,
+                "if": deploy_if,
+                "runs-on": runs_on,
+                "defaults": None,
+                "strategy": None,
+                "services": None,
+                "steps": [
+                    *setup_steps,
+                    *pre_steps,
+                    {
+                        "name": "Deploy to Netlify (Production)",
+                        "run": f"npx --yes netlify-cli@{NETLIFY_CLI_VERSION} deploy --build --prod",
+                        "env": {
+                            "NETLIFY_AUTH_TOKEN": "${{ secrets.NETLIFY_AUTH_TOKEN }}",
+                            "NETLIFY_SITE_ID": "${{ secrets.NETLIFY_SITE_ID }}",
+                        },
+                    },
+                    *post_steps,
+                ],
+            }
+        elif target.platform == "vercel":
             job_policy = policy.jobs.get("deploy_vercel")
             pre_steps = [
                 _convert_custom_step_vm(s, action_shas, policy.ci.pin_actions)
@@ -1110,7 +1176,11 @@ class GitHubActionsSynthesizer(BaseSynthesizer):
 
         default_branch = policy.ci.default_branch
         trigger_branches: list[str] = []
-        for branch in (default_branch, "main", "master"):
+        # An explicit default_branch is the only branch; without one, cover both common names.
+        candidates = (
+            (default_branch,) if "default_branch" in policy.ci.model_fields_set else (default_branch, "main", "master")
+        )
+        for branch in candidates:
             if branch not in trigger_branches:
                 trigger_branches.append(branch)
 
@@ -1297,7 +1367,8 @@ class GitHubActionsSynthesizer(BaseSynthesizer):
 
         deploy_needs: Any = test_job_ids[0] if test_job_ids == ["test"] else list(test_job_ids)
         deploy_if = f"github.ref == 'refs/heads/{default_branch}' && github.event_name == 'push'"
-        jobs_vm.update(_build_deploy_jobs_vm(context, deploy_needs, deploy_if, action_shas, policy))
+        if policy.ci.include_deploy:
+            jobs_vm.update(_build_deploy_jobs_vm(context, deploy_needs, deploy_if, action_shas, policy, units))
 
         for job_vm in jobs_vm.values():
             job_vm.setdefault("timeout-minutes", policy.ci.timeout_minutes)

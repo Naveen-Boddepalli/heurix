@@ -31,6 +31,9 @@ class LanguageContext(BaseModel):
     unit_test_runner: str | None = None
     e2e_test_runner: str | None = None
     e2e_cmd: str | None = None
+    # Browsers the Playwright tests launch ("chromium", "firefox", "webkit", "chrome", "msedge", ...);
+    # empty when unknown, which installs every default browser.
+    playwright_browsers: list[str] = Field(default_factory=list)
     working_dir: str = "."
     framework: str | None = None
     confidence: float = 1.0
@@ -73,6 +76,7 @@ class MonorepoPackage(BaseModel):
     unit_test_runner: str | None = None
     e2e_test_runner: str | None = None
     e2e_cmd: str | None = None
+    playwright_browsers: list[str] = Field(default_factory=list)
     framework: str | None = None
     cache_dependency_path: str | None = None
     package_manager_spec_file: str | None = None

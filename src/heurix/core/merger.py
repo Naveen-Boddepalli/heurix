@@ -7,6 +7,7 @@ from __future__ import annotations
 import io
 import re
 from collections.abc import Iterable
+from itertools import pairwise
 from typing import Any
 
 from ruamel.yaml import YAML
@@ -45,6 +46,54 @@ def _comment_block_start(raw_lines: list[str], line_no: int, max_col: int) -> in
             continue
         break
     return k + 1
+
+
+def _comment_block_texts(raw_lines: list[str], line_no: int, max_col: int) -> list[str]:
+    """Text of each full-line comment directly above `line_no` (no deeper than `max_col`), without '# '."""
+    texts: list[str] = []
+    for k in range(_comment_block_start(raw_lines, line_no, max_col), min(line_no, len(raw_lines))):
+        line = raw_lines[k]
+        if _is_comment_line(line):
+            text = line.strip()[1:]
+            texts.append(text[1:] if text.startswith(" ") else text)
+    return texts
+
+
+def _strip_parked_comments(node: Any, max_col: int) -> None:
+    """
+    Remove the full-line comments (indented no deeper than `max_col`) that ruamel parked at
+    the tail of `node`. They were written above the item that follows `node`, and are
+    re-attached to that item, so left in place they would print twice or describe the wrong
+    item. The first line of a token on a plain scalar is an inline comment on that key and is kept.
+    """
+    while isinstance(node, (CommentedMap, CommentedSeq)) and len(node):
+        last_key: Any = list(node.keys())[-1] if isinstance(node, CommentedMap) else len(node) - 1
+        tokens = node.ca.items.get(last_key) if node.ca and node.ca.items else None
+        if tokens:
+            value = node[last_key]
+            first_line_inline = not isinstance(value, (LiteralScalarString, FoldedScalarString))
+            for t_idx, token in enumerate(tokens):
+                val = getattr(token, "value", None)
+                if not val:
+                    continue
+                lines = val.split("\n")
+                kept = [
+                    line
+                    for n, line in enumerate(lines)
+                    if (n == 0 and first_line_inline and not val.startswith("\n"))
+                    or not (_is_comment_line(line) and _line_indent(line) <= max_col)
+                ]
+                if len(kept) == len(lines):
+                    continue
+                # Blank lines that only separated the removed comments go with them.
+                while kept and not kept[-1].strip():
+                    kept.pop()
+                new_val = "\n".join(kept)
+                if not new_val.strip():
+                    tokens[t_idx] = None
+                else:
+                    token.value = new_val + "\n"
+        node = node[last_key]
 
 
 # Step names Heurix gives the test steps of a generated job: `Run tests (python)`, `Run E2E tests (playwright)`.
@@ -477,6 +526,7 @@ class SmartMerger:
         new_jobs = new.get("jobs", CommentedMap())
 
         merged_jobs = CommentedMap()
+        job_comments = self._take_job_comments(existing_jobs, raw_existing.splitlines())
         renamed, removed = self._retire_generated_jobs(existing_jobs, new_jobs, raw_existing)
 
         # Add all new jobs
@@ -497,8 +547,44 @@ class SmartMerger:
                 merged_jobs[job_id] = job_val
 
         self._redirect_needs(merged_jobs, {old: new for new, old in renamed.items()}, removed)
+        sources = {job_id: (job_id if job_id in existing_jobs else renamed.get(job_id)) for job_id in merged_jobs}
+        for job_id, source_id in sources.items():
+            block = job_comments.get(source_id) if source_id is not None else None
+            if block:
+                texts, col = block
+                merged_jobs.yaml_set_comment_before_after_key(job_id, before="\n".join(texts), indent=col)
+                # Comments just inside the job (above its first key) live in the parent's slot 3;
+                # carry them over, or the new entry hides them.
+                ex_entry = existing_jobs.ca.items.get(source_id) if isinstance(existing_jobs, CommentedMap) else None
+                if ex_entry and len(ex_entry) > 3 and ex_entry[3]:
+                    merged_jobs.ca.items[job_id][3] = ex_entry[3]
         result["jobs"] = merged_jobs
         return result
+
+    @staticmethod
+    def _take_job_comments(jobs: Any, raw_lines: list[str]) -> dict[Any, tuple[list[str], int]]:
+        """
+        Comment block above each job key after the first, keyed by job id, with the key's column.
+
+        ruamel keeps those lines at the tail of the previous job, so a regenerated job would drop
+        the comments describing the job after it. They are removed there and re-attached to the
+        job they were written above. The first job's comments sit on the `jobs:` key and stay put.
+        """
+        lc = getattr(jobs, "lc", None)
+        if lc is None or not raw_lines or not isinstance(jobs, CommentedMap) or len(jobs) < 2:
+            return {}
+        job_ids = list(jobs.keys())
+        comments: dict[Any, tuple[list[str], int]] = {}
+        for prev_id, job_id in pairwise(job_ids):
+            try:
+                line_no, col = lc.key(job_id)
+            except Exception:
+                continue
+            texts = _comment_block_texts(raw_lines, line_no, col)
+            if texts:
+                _strip_parked_comments(jobs[prev_id], col)
+                comments[job_id] = (texts, col)
+        return comments
 
     @staticmethod
     def _job_preserve_markers(jobs: Any, raw_lines: list[str]) -> dict[str, tuple[bool, bool]] | None:
@@ -644,6 +730,17 @@ class SmartMerger:
             elif needs in removed:
                 self.retired.append(f"jobs.{job_id}.needs: '{needs}' removed")
                 del job["needs"]
+
+    @staticmethod
+    def _step_positions(seq: Any) -> list[tuple[int, int]] | None:
+        """(line, content column) of each step in the source, or None without line information."""
+        lc = getattr(seq, "lc", None)
+        if lc is None or not isinstance(seq, CommentedSeq):
+            return None
+        try:
+            return [lc.item(i) for i in range(len(seq))]
+        except Exception:
+            return None
 
     @staticmethod
     def _classify_preserved_steps(seq: Any, raw_lines: list[str]) -> list[tuple[bool, bool]] | None:
@@ -1005,15 +1102,30 @@ class SmartMerger:
 
         final_steps = CommentedSeq()
         preserve_comment_indices: list[int] = []
+        # Comments written above each step (after the first, whose comments sit on the `steps:` key).
+        # ruamel parks them at the tail of the previous step; they are moved back to their step below.
+        step_comments: dict[int, tuple[list[str], int]] = {}
+        step_positions = self._step_positions(existing_seq) if existing_steps else None
+        if step_positions is not None:
+            for k in range(1, len(step_positions)):
+                line_no, content_col = step_positions[k]
+                texts = _comment_block_texts(raw_lines, line_no, content_col)
+                if texts:
+                    step_comments[k] = (texts, content_col)
+        comment_at: dict[int, list[str]] = {}
 
         def _append_existing(ex_idx: int) -> None:
             step = existing_steps[ex_idx]
-            if ex_idx < len(existing_steps) - 1:
+            if ex_idx + 1 in step_comments:
+                _strip_parked_comments(step, step_comments[ex_idx + 1][1])
+            elif ex_idx < len(existing_steps) - 1:
                 # The directive above the next step is re-attached below if that step is kept.
                 self._strip_parked_next_step_marker(step)
             pos = len(final_steps)
             final_steps.append(step)
-            if ex_preserved[ex_idx] and not ex_internal[ex_idx]:
+            if ex_idx in step_comments:
+                comment_at[pos] = step_comments[ex_idx][0]
+            elif ex_preserved[ex_idx] and not ex_internal[ex_idx]:
                 preserve_comment_indices.append(pos)
 
         for j, new_step in enumerate(new_steps):
@@ -1040,6 +1152,8 @@ class SmartMerger:
                             new_step["uses"] = kept_uses
                             self._carry_uses_eol_comment(existing_step, new_step)
                     new_step = self._reconcile_checkout_credentials(existing_step, new_step, job_id)
+                    if new_to_ex[j] in step_comments:
+                        comment_at[len(final_steps)] = step_comments[new_to_ex[j]][0]
                 final_steps.append(new_step)
 
         for ex_idx in trailing_existing:
@@ -1058,6 +1172,8 @@ class SmartMerger:
                 dash_col = 0
         for pos in preserve_comment_indices:
             final_steps.yaml_set_comment_before_after_key(pos, before="@heurix:preserve", indent=dash_col)
+        for pos, texts in comment_at.items():
+            final_steps.yaml_set_comment_before_after_key(pos, before="\n".join(texts), indent=dash_col)
 
         merged_job["steps"] = final_steps
         return merged_job

@@ -91,6 +91,7 @@ class _BuildUnit:
     e2e_test_runner: str | None = None
     e2e_cmd: str | None = None
     package_manager_spec_file: str | None = None
+    playwright_browsers: tuple[str, ...] = ()
     # Directory holding this crate's target/ (repo root for Cargo workspace members)
     cargo_target_root: str | None = None
 
@@ -178,6 +179,7 @@ def _collect_build_units(context: ProjectContext) -> list[_BuildUnit]:
                 unit_test_runner=pkg.unit_test_runner,
                 e2e_test_runner=pkg.e2e_test_runner,
                 e2e_cmd=pkg.e2e_cmd,
+                playwright_browsers=tuple(pkg.playwright_browsers),
                 package_manager_spec_file=pkg.package_manager_spec_file,
             )
         )
@@ -216,6 +218,7 @@ def _collect_build_units(context: ProjectContext) -> list[_BuildUnit]:
                 unit_test_runner=lang.unit_test_runner,
                 e2e_test_runner=lang.e2e_test_runner,
                 e2e_cmd=lang.e2e_cmd,
+                playwright_browsers=tuple(lang.playwright_browsers),
                 package_manager_spec_file=lang.package_manager_spec_file,
             )
         )
@@ -489,20 +492,23 @@ def _build_step_env(
 
 
 def _playwright_install_cmd(unit: _BuildUnit) -> str:
-    """Return ecosystem-appropriate Playwright browser installation command."""
+    """Ecosystem-appropriate Playwright install command, limited to the browsers the tests launch."""
     if unit.language == "python":
         if unit.package_manager == "uv":
-            return "uv run playwright install --with-deps"
-        if unit.package_manager == "poetry":
-            return "poetry run playwright install --with-deps"
-        return "playwright install --with-deps"
-    if unit.package_manager == "pnpm":
-        return "pnpm exec playwright install --with-deps"
-    if unit.package_manager == "yarn":
-        return "yarn playwright install --with-deps"
-    if unit.package_manager == "bun":
-        return "bunx playwright install --with-deps"
-    return "npx playwright install --with-deps"
+            base = "uv run playwright install --with-deps"
+        elif unit.package_manager == "poetry":
+            base = "poetry run playwright install --with-deps"
+        else:
+            base = "playwright install --with-deps"
+    elif unit.package_manager == "pnpm":
+        base = "pnpm exec playwright install --with-deps"
+    elif unit.package_manager == "yarn":
+        base = "yarn playwright install --with-deps"
+    elif unit.package_manager == "bun":
+        base = "bunx playwright install --with-deps"
+    else:
+        base = "npx playwright install --with-deps"
+    return " ".join((base, *unit.playwright_browsers))
 
 
 def _build_e2e_steps(unit: _BuildUnit, step_env: dict[str, str]) -> list[dict[str, Any]]:
@@ -1059,7 +1065,10 @@ def _build_deploy_jobs_vm(
             else:
                 setup_steps = [
                     _build_action_step_vm(
-                        "Checkout repository", "actions/checkout", action_shas, action_versions=policy.ci.action_versions
+                        "Checkout repository",
+                        "actions/checkout",
+                        action_shas,
+                        action_versions=policy.ci.action_versions,
                     )
                 ]
             deploy_jobs["deploy_netlify"] = {

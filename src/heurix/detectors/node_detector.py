@@ -285,6 +285,72 @@ def _detect_node_e2e_runner(
     return e2e_runner, e2e_cmd
 
 
+_PW_LAUNCH_RE = re.compile(r"\b(chromium|firefox|webkit)\s*\.\s*launch")
+_PW_BROWSER_NAME_RE = re.compile(r"browserName\s*:\s*['\"`](chromium|firefox|webkit)['\"`]")
+_PW_CHANNEL_RE = re.compile(r"channel\s*:\s*['\"`]((?:chrome|msedge)(?:-beta|-dev|-canary)?|chromium)['\"`]")
+_PW_DEVICE_RE = re.compile(r"devices\s*\[\s*['\"`]([^'\"`]+)['\"`]\s*\]")
+_SCRIPT_FILE_RE = re.compile(r"(?:^|[\s=])((?:\./)?[\w@][\w@./-]*\.(?:mjs|cjs|js|mts|cts|ts))(?=$|[\s;&|)])")
+_PW_BROWSER_ORDER = (
+    "chromium",
+    "chrome",
+    "chrome-beta",
+    "chrome-dev",
+    "chrome-canary",
+    "msedge",
+    "msedge-beta",
+    "msedge-dev",
+    "msedge-canary",
+    "firefox",
+    "webkit",
+)
+
+
+def _device_browser(device: str) -> str:
+    """Playwright device descriptor name -> the browser it runs on."""
+    lowered = device.lower()
+    if "firefox" in lowered:
+        return "firefox"
+    if "safari" in lowered or "iphone" in lowered or "ipad" in lowered:
+        return "webkit"
+    if "edge" in lowered:
+        return "msedge"
+    return "chromium"
+
+
+def _detect_playwright_browsers(
+    indexer: RepoIndexer, base_dir: str, scripts: dict[str, Any], e2e_cmd: str | None
+) -> list[str]:
+    """
+    Browsers the Playwright tests launch, read from playwright.config.* and from the files the
+    E2E script runs (`node e2e/check.mjs`). Empty when nothing names a browser, so CI keeps
+    installing every default browser.
+    """
+    sources = [_join(base_dir, f"playwright.config.{ext}") for ext in ("ts", "js", "mts", "mjs", "cts", "cjs")]
+    script_key = e2e_cmd.rsplit(" ", 1)[-1] if e2e_cmd and " run " in f" {e2e_cmd} " else None
+    script_val = scripts.get(script_key) if script_key else None
+    if isinstance(script_val, str):
+        for match in _SCRIPT_FILE_RE.finditer(script_val):
+            sources.append(_join(base_dir, match.group(1).removeprefix("./")))
+
+    named: set[str] = set()
+    launched: set[str] = set()
+    channels: set[str] = set()
+    for path in sources:
+        if not indexer.has_file(path):
+            continue
+        text = indexer.read_text(path) or ""
+        named.update(_PW_BROWSER_NAME_RE.findall(text))
+        named.update(_device_browser(d) for d in _PW_DEVICE_RE.findall(text))
+        launched.update(_PW_LAUNCH_RE.findall(text))
+        channels.update(_PW_CHANNEL_RE.findall(text))
+
+    browsers = named | channels
+    # `chromium.launch({ channel: 'chrome' })` runs branded Chrome, not Playwright's Chromium.
+    branded = {c for c in channels if c != "chromium"}
+    browsers |= {b for b in launched if not (b == "chromium" and branded)}
+    return [b for b in _PW_BROWSER_ORDER if b in browsers]
+
+
 class NodeDetector(BaseDetector):
     @property
     def name(self) -> str:
@@ -525,6 +591,11 @@ class NodeDetector(BaseDetector):
         e2e_test_runner, e2e_cmd = _detect_node_e2e_runner(indexer, base_dir, deps, scripts, package_manager)
         if e2e_test_runner:
             context.add_explain(f"Detected E2E Test Runner{scope_label}: {e2e_test_runner} ({e2e_cmd})")
+        playwright_browsers = (
+            _detect_playwright_browsers(indexer, base_dir, scripts, e2e_cmd) if e2e_test_runner == "playwright" else []
+        )
+        if playwright_browsers:
+            context.add_explain(f"Detected Playwright browsers{scope_label}: {', '.join(playwright_browsers)}")
 
         lang_ctx = LanguageContext(
             language="node",
@@ -538,6 +609,7 @@ class NodeDetector(BaseDetector):
             unit_test_runner=unit_test_runner,
             e2e_test_runner=e2e_test_runner,
             e2e_cmd=e2e_cmd,
+            playwright_browsers=playwright_browsers,
             working_dir=base_dir,
             framework=framework,
             confidence=0.95,
@@ -567,6 +639,7 @@ class NodeDetector(BaseDetector):
                     unit_test_runner=unit_test_runner,
                     e2e_test_runner=e2e_test_runner,
                     e2e_cmd=e2e_cmd,
+                    playwright_browsers=playwright_browsers,
                     framework=framework,
                     cache_dependency_path=cache_dependency_path,
                     package_manager_spec_file=package_manager_spec_file,

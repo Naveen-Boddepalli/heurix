@@ -158,11 +158,15 @@ class CloudDetector(BaseDetector):
             build = build if isinstance(build, dict) else {}
             functions_dir = _str_or_none(build.get("functions"))
             features = ["hosting"]
-            if functions_dir or "functions" in netlify_config or any(
-                f.startswith("netlify/functions/") for f in indexer.files
+            if (
+                functions_dir
+                or "functions" in netlify_config
+                or any(f.startswith("netlify/functions/") for f in indexer.files)
             ):
                 features.append("functions")
-            if "edge_functions" in netlify_config or any(f.startswith("netlify/edge-functions/") for f in indexer.files):
+            if "edge_functions" in netlify_config or any(
+                f.startswith("netlify/edge-functions/") for f in indexer.files
+            ):
                 features.append("edge-functions")
 
             for s in NETLIFY_SECRETS:

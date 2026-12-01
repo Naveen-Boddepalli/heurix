@@ -129,12 +129,34 @@ jobs:
         env:
           EXIT_CODE: ${{ steps.heurix.outputs.exit-code }}
         run: test "$EXIT_CODE" = 0
+  # Runs the released Action from the GitHub Marketplace, the same way users consume it, so a
+  # regression in the published version or a drift/security finding fails CI. The `action` job
+  # above covers the unreleased action.yml in this checkout.
+  heurix:
+    name: Heurix check (Marketplace v0.5.0)
+    needs: changes
+    if: needs.changes.outputs.code == 'true'
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1  # v7
+        with:
+          persist-credentials: false
+      - name: Set up Python
+        uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0  # v7.1.0
+        with:
+          python-version: '3.12'
+      - name: Heurix check
+        uses: Naveen-Boddepalli/heurix@c607dde9feb0f5b9805e3e3bc119d04ddaa0a94e  # v0.5.0
+        with:
+          security: 'true'
   # The only check the main branch ruleset requires. It passes when every job above passed or was
   # skipped because only docs changed, so docs-only pull requests can merge without the test suite.
   ci-result:
     name: CI result
     if: always()
-    needs: [changes, test, quality, action]
+    needs: [changes, test, quality, action, heurix]
     runs-on: ubuntu-latest
     timeout-minutes: 5
     steps:

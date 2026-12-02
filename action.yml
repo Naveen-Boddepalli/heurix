@@ -27,7 +27,7 @@ inputs:
     required: false
     default: "true"
   version:
-    description: Heurix version to install from PyPI, e.g. 0.5.0. Empty installs the version at the action ref you use.
+    description: Heurix version to install from PyPI, e.g. 0.6.0. Empty installs the version at the action ref you use.
     required: false
     default: ""
 

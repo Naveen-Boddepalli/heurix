@@ -2,7 +2,7 @@
 
 All notable changes to Heurix (`hx`) are documented here.
 
-## Unreleased
+## 0.6.0 — 2026-12-02
 
 Upgrading: a repository with no Node version file now gets Node `24.x` instead of the end-of-life `20.x`; add `.nvmrc` to keep another version. A repository with `netlify.toml` gains a `deploy_netlify` job; set `[ci] include_deploy = false` if Netlify already builds from Git. With `default_branch` set explicitly, new workflows trigger on that branch only (an existing `on:` block is kept as you wrote it).
 

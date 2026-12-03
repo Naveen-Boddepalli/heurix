@@ -287,11 +287,14 @@ def _run_generate(
                 )
 
             if non_destructive and merger.retired:
-                console.print(f"[yellow]⚠ {escape(rel_path)}: generated jobs renamed or no longer needed:[/yellow]")
+                console.print(
+                    f"[yellow]⚠ {escape(rel_path)}: generated jobs or steps renamed or no longer needed:[/yellow]"
+                )
                 for note in merger.retired:
                     console.print(f"  [yellow]•[/yellow] {escape(note)}")
                 console.print(
-                    "  [dim]To keep a job exactly as it is, add '# @heurix:preserve' on the line above its key.[/dim]"
+                    "  [dim]To keep a job or step exactly as it is, add '# @heurix:preserve' on the line "
+                    "above its key or step.[/dim]"
                 )
 
             if non_destructive and merger.hardened:

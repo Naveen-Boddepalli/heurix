@@ -34,7 +34,7 @@ ACTION_VERSIONS: dict[str, str] = {
     "dtolnay/rust-toolchain": "stable",
     "Swatinem/rust-cache": "v2",
     "actions/setup-go": "v7",
-    "golangci/golangci-lint-action": "v4",
+    "golangci/golangci-lint-action": "v9",
     "amondnet/vercel-action": "v25",
     "FirebaseExtended/action-hosting-deploy": "v0",
 }
@@ -659,7 +659,8 @@ def _build_runtime_setup_steps(
                     pnpm_with,
                 )
             )
-            node_with: dict[str, Any] = {"cache": "pnpm"}
+            # setup-node fails the job when caching is on and no lockfile exists.
+            node_with: dict[str, Any] = {"cache": "pnpm"} if cache_dep_path else {}
             if effective_version:
                 node_with["node-version"] = effective_version
             if cache_dep_path:
@@ -679,7 +680,8 @@ def _build_runtime_setup_steps(
                     }
                 )
         elif unit.package_manager == "yarn":
-            node_with = {"cache": "yarn"}
+            # setup-node fails the job when caching is on and no lockfile exists.
+            node_with = {"cache": "yarn"} if cache_dep_path else {}
             if effective_version:
                 node_with["node-version"] = effective_version
             if cache_dep_path:
@@ -714,7 +716,8 @@ def _build_runtime_setup_steps(
                     }
                 )
         else:
-            node_with = {"cache": "npm"}
+            # setup-node fails the job when caching is on and no lockfile exists.
+            node_with = {"cache": "npm"} if cache_dep_path else {}
             if effective_version:
                 node_with["node-version"] = effective_version
             if cache_dep_path:
@@ -901,7 +904,10 @@ def _build_test_job_vm(
             )
     elif unit.language == "go":
         if unit.lint_cmd:
-            lint_with: dict[str, Any] = {"version": "v1.57"}
+            # The detector only sets lint_cmd for a golangci-lint v2 config. `latest` keeps the
+            # linter built with a Go release at least as new as the module's `go` directive;
+            # a fixed version stops working once the module moves to a newer Go.
+            lint_with: dict[str, Any] = {"version": "latest"}
             if unit.working_dir != ".":
                 lint_with["working-directory"] = unit.working_dir
             steps.append(
@@ -910,6 +916,7 @@ def _build_test_job_vm(
                     "golangci/golangci-lint-action",
                     action_shas,
                     lint_with,
+                    action_versions=action_versions,
                 )
             )
         if unit.build_cmd:

@@ -4,8 +4,16 @@ Go Language Ecosystem Detector.
 
 from __future__ import annotations
 
+import json
 import re
+import sys
 from collections.abc import Sequence
+from typing import Any
+
+if sys.version_info >= (3, 11):
+    import tomllib
+else:
+    import tomli as tomllib
 
 from heurix.core.context import LanguageContext, MonorepoPackage, ProjectContext
 from heurix.core.indexer import RepoIndexer
@@ -15,6 +23,61 @@ from heurix.detectors.base import BaseDetector
 
 def _join(base_dir: str, fname: str) -> str:
     return fname if base_dir == "." else f"{base_dir}/{fname}"
+
+
+_GOLANGCI_CONFIG_NAMES = (".golangci.yml", ".golangci.yaml", ".golangci.toml", ".golangci.json")
+# A top-level `version: "2"` (YAML), the only place golangci-lint reads it.
+_GOLANGCI_YAML_V2_RE = re.compile(r"""^version\s*:\s*["']?2["']?\s*(?:#.*)?$""", re.MULTILINE)
+
+
+def _is_golangci_v2_config(path: str, content: str) -> bool:
+    """
+    golangci-lint v2 refuses a config without top-level `version: "2"`, and v1 can't read one
+    that has it.
+    """
+    if path.endswith((".yml", ".yaml")):
+        return bool(_GOLANGCI_YAML_V2_RE.search(content))
+    data: Any
+    try:
+        data = json.loads(content) if path.endswith(".json") else tomllib.loads(content)
+    except ValueError:
+        return False
+    return isinstance(data, dict) and str(data.get("version", "")).strip() == "2"
+
+
+def _find_golangci_config(indexer: RepoIndexer, base_dir: str) -> str | None:
+    """Nearest golangci-lint config in `base_dir` or a parent, as golangci-lint itself looks it up."""
+    parts = [] if base_dir == "." else base_dir.split("/")
+    for depth in range(len(parts), -1, -1):
+        directory = "/".join(parts[:depth]) or "."
+        for name in _GOLANGCI_CONFIG_NAMES:
+            path = _join(directory, name)
+            if indexer.has_file(path):
+                return path
+    return None
+
+
+def _detect_golangci_lint(indexer: RepoIndexer, context: ProjectContext, base_dir: str, scope_label: str) -> str | None:
+    """
+    `golangci-lint run` when the module has a golangci-lint v2 config, otherwise None.
+
+    Without a config, golangci-lint's default linters usually fail an unprepared codebase, and a
+    v1-format config needs golangci-lint v1, whose last release can't type-check Go 1.25+ code.
+    """
+    config = _find_golangci_config(indexer, base_dir)
+    if config is None:
+        context.add_explain(
+            f"No golangci-lint config{scope_label}; skipping the lint step (add .golangci.yml to enable it)"
+        )
+        return None
+    if _is_golangci_v2_config(config, indexer.read_text(config) or ""):
+        context.add_explain(f"Detected Linter{scope_label}: golangci-lint v2 (via {config})")
+        return "golangci-lint run"
+    context.add_explain(
+        f"Skipping golangci-lint{scope_label}: {config} uses the v1 config format, which current golangci-lint "
+        "can't read. Run 'golangci-lint migrate' to convert it, then re-run hx generate."
+    )
+    return None
 
 
 def _has_root_go(indexer: RepoIndexer, go_sub_dirs: Sequence[str]) -> bool:
@@ -85,6 +148,7 @@ class GoDetector(BaseDetector):
 
         go_sum_path = _join(base_dir, "go.sum")
         cache_dependency_path = go_sum_path if indexer.has_file(go_sum_path) else None
+        lint_cmd = _detect_golangci_lint(indexer, context, base_dir, scope_label)
 
         lang_ctx = LanguageContext(
             language="go",
@@ -94,7 +158,7 @@ class GoDetector(BaseDetector):
             install_cmd="go mod download",
             build_cmd="go build -v ./...",
             test_cmd="go test -v -race -cover ./...",
-            lint_cmd="golangci-lint run",
+            lint_cmd=lint_cmd,
             working_dir=base_dir,
             framework=framework,
             confidence=0.95,
@@ -117,7 +181,7 @@ class GoDetector(BaseDetector):
                     install_cmd="go mod download",
                     build_cmd="go build -v ./...",
                     test_cmd="go test -v -race -cover ./...",
-                    lint_cmd="golangci-lint run",
+                    lint_cmd=lint_cmd,
                     framework=framework,
                     cache_dependency_path=cache_dependency_path,
                 )
@@ -169,7 +233,7 @@ class GoDetector(BaseDetector):
                         install_cmd="go mod download",
                         build_cmd="go build -v ./...",
                         test_cmd="go test -v -race -cover ./...",
-                        lint_cmd="golangci-lint run",
+                        lint_cmd=_detect_golangci_lint(indexer, context, ".", ""),
                         working_dir=".",
                         confidence=0.95,
                         is_workspace_root=bool(go_sub_dirs),

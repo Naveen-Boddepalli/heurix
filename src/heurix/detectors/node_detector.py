@@ -482,7 +482,8 @@ class NodeDetector(BaseDetector):
         if "test" in scripts and isinstance(scripts["test"], str):
             test_val = scripts["test"]
             if "no test specified" not in test_val.lower():
-                test_cmd = f"{package_manager} test" if package_manager != "npm" else "npm test"
+                # `bun test` is Bun's own test runner, not the package.json script.
+                test_cmd = "bun run test" if package_manager == "bun" else f"{package_manager} test"
                 context.add_explain(f"Detected Test Script{scope_label}: '{test_val}' (via {pkg_json_path})")
 
         build_cmd: str | None = None

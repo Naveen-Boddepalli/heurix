@@ -255,6 +255,17 @@ require (
 )`,
       },
       {
+        path: '.golangci.yml',
+        enabled: true,
+        content: `version: "2"
+
+linters:
+  default: standard
+  enable:
+    - gocritic
+    - revive`,
+      },
+      {
         path: 'Dockerfile',
         enabled: true,
         content: `FROM golang:1.23-alpine AS build

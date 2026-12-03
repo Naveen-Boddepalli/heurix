@@ -2,6 +2,17 @@
 
 All notable changes to Heurix (`hx`) are documented here.
 
+## Unreleased
+
+Upgrading: these fixes come from running Heurix on 30 public repositories it had never seen. In 14 of them the generated workflow would have failed on its first run. Go projects now get a lint step only when they have a golangci-lint v2 config, and re-running `hx generate` removes the `golangci-lint v1.57` step that earlier versions added (mark it `# @heurix:preserve` to keep it). A repository whose only C/C++ files are sources with no CMake, Make, Conan or vcpkg file loses its C/C++ job.
+
+### Fixed
+- **The Go lint step failed on almost every repository.** It pinned golangci-lint `v1.57`, which can't type-check current Go modules, and with no config golangci-lint's default linters flagged existing code. The step is now `golangci/golangci-lint-action@v9` with `version: latest`, added only when the module or a parent directory has a v2 config (`.golangci.yml`, `.yaml`, `.toml` or `.json` with `version: "2"`). A v1 config is skipped with a hint to run `golangci-lint migrate`, and the reasoning log `hx generate` prints says why a lint step is missing. `hx generate` lists the old step it removes under "no longer needed".
+- **`actions/setup-node` failed in npm projects without a lockfile.** It was given `cache: npm`, which needs a lockfile. The cache is now set only when there is one.
+- **Bun projects ran the wrong tests.** The `test` script ran as `bun test`, which is Bun's built-in test runner, not the script. It now runs as `bun run test`.
+- **clang-tidy failed with no files to lint.** `clang-tidy -p build` is now `run-clang-tidy -p build`, which lints every file in `compile_commands.json`, and CMake configure steps export that file. Without a `CMakeLists.txt` there is no compilation database, so clang-tidy is skipped.
+- **C/C++ jobs were generated for repositories with nothing to build.** A C extension in a Python package or vendored sources gave a CMake job with no `CMakeLists.txt`. A root C/C++ job now needs `CMakeLists.txt`, a Conan or vcpkg manifest, or a `Makefile` next to the sources.
+
 ## 0.6.0 — 2026-12-02
 
 Upgrading: a repository with no Node version file now gets Node `24.x` instead of the end-of-life `20.x`; add `.nvmrc` to keep another version. A repository with `netlify.toml` gains a `deploy_netlify` job; set `[ci] include_deploy = false` if Netlify already builds from Git. With `default_branch` set explicitly, new workflows trigger on that branch only (an existing `on:` block is kept as you wrote it).

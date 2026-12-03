@@ -3,8 +3,8 @@ class Heurix < Formula
 
   desc "Deterministic Codebase Scanner & Automated YAML Synthesizer"
   homepage "https://github.com/Naveen-Boddepalli/heurix"
-  url "https://files.pythonhosted.org/packages/source/h/heurix/heurix-0.5.0.tar.gz"
-  sha256 "6897c252aecf90412a07b2ca9d8d2e7e1dde21762565370a25f18663907fa92e"
+  url "https://files.pythonhosted.org/packages/source/h/heurix/heurix-0.6.0.tar.gz"
+  sha256 "5d5cfc42f781a67f85521421612d75c0ea1346c17d56fdda4b3a937632c4d0b3"
   license "MIT"
   head "https://github.com/Naveen-Boddepalli/heurix.git", branch: "main"
 

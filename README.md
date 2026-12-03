@@ -29,10 +29,10 @@ jobs:
       - uses: actions/checkout@v7
         with:
           persist-credentials: false
-      - uses: Naveen-Boddepalli/heurix@c607dde9feb0f5b9805e3e3bc119d04ddaa0a94e  # v0.5.0
+      - uses: Naveen-Boddepalli/heurix@534236b9039a4bd29ca51a5b8c420e33b2b70d37  # v0.6.0
 ```
 
-The examples pin v0.5.0 by its commit SHA, as `hx check --security` recommends for any third-party action; Dependabot keeps the SHA and its `# v0.5.0` comment up to date. You can also use the tag `@v0.5.0`, or `@v0` to follow every 0.x release. To show findings in the **Security → Code scanning** tab, write a SARIF report and upload it before failing the job:
+The examples pin v0.6.0 by its commit SHA, as `hx check --security` recommends for any third-party action; Dependabot keeps the SHA and its `# v0.6.0` comment up to date. You can also use the tag `@v0.6.0`, or `@v0` to follow every 0.x release. To show findings in the **Security → Code scanning** tab, write a SARIF report and upload it before failing the job:
 
 ```yaml
     permissions:
@@ -43,7 +43,7 @@ The examples pin v0.5.0 by its commit SHA, as `hx check --security` recommends f
         with:
           persist-credentials: false
       - id: heurix
-        uses: Naveen-Boddepalli/heurix@c607dde9feb0f5b9805e3e3bc119d04ddaa0a94e  # v0.5.0
+        uses: Naveen-Boddepalli/heurix@534236b9039a4bd29ca51a5b8c420e33b2b70d37  # v0.6.0
         with:
           format: sarif
           output-file: heurix.sarif
@@ -193,7 +193,7 @@ hx check --security --format sarif > heurix.sarif
 
 In GitHub Actions you can also use Heurix as an action; see [docs/drift-detection.md](docs/drift-detection.md#github-action) for its inputs:
 ```yaml
-- uses: Naveen-Boddepalli/heurix@c607dde9feb0f5b9805e3e3bc119d04ddaa0a94e  # v0.5.0
+- uses: Naveen-Boddepalli/heurix@534236b9039a4bd29ca51a5b8c420e33b2b70d37  # v0.6.0
   with:
     security: true
 ```

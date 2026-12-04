@@ -242,27 +242,106 @@ function addSecretIfMissing(context: ProjectContext, secret: string): void {
   }
 }
 
+const PY_MANIFESTS = ['pyproject.toml', 'requirements.txt', 'Pipfile', 'setup.py', 'setup.cfg', 'uv.lock', 'poetry.lock'];
+const PY_CI_GROUPS = ['dev', 'test', 'tests', 'testing', 'lint', 'linting'];
+const PY_DEV_REQUIREMENTS = [
+  'requirements-dev.txt',
+  'requirements_dev.txt',
+  'dev-requirements.txt',
+  'requirements-test.txt',
+  'requirements_test.txt',
+  'test-requirements.txt',
+  'requirements/dev.txt',
+  'requirements/development.txt',
+  'requirements/test.txt',
+  'requirements/tests.txt',
+  'requirements/testing.txt',
+];
+const PYTEST_FILE_RE = /^(?:test_.*|.*_test)\.py$/;
+const UNITTEST_FILE_RE = /^test.*\.py$/;
+
+function baseName(path: string): string {
+  return path.slice(path.lastIndexOf('/') + 1);
+}
+
+/** Requirement files pip reads, following `-r` includes relative to each file (mirrors _requirements_closure). */
+function requirementsClosure(indexer: VirtualRepoIndexer, paths: string[]): string[] {
+  const seen: string[] = [];
+  const visit = (path: string) => {
+    if (seen.includes(path) || !indexer.hasFile(path)) return;
+    seen.push(path);
+    const dir = path.includes('/') ? path.slice(0, path.lastIndexOf('/')) : '';
+    for (const line of (indexer.readText(path) ?? '').split('\n')) {
+      const m = line.replace(/(^|\s)#.*$/, '').trim().match(/^(?:-r|--requirement)(?:\s*=\s*|\s*)(\S+)$/);
+      if (!m || m[1].includes('://')) continue;
+      const parts = [...(dir ? dir.split('/') : []), ...m[1].split('/')];
+      const out: string[] = [];
+      for (const part of parts) {
+        if (part === '..') out.pop();
+        else if (part && part !== '.') out.push(part);
+      }
+      visit(out.join('/'));
+    }
+  };
+  paths.forEach(visit);
+  return seen;
+}
+
+/** Top-level keys of a TOML table, read as text: the group names under `[dependency-groups]`. */
+function tomlTableKeys(text: string, header: string): string[] {
+  const lines = text.split('\n');
+  const start = lines.findIndex((l) => l.trim() === header);
+  if (start < 0) return [];
+  const keys: string[] = [];
+  for (const line of lines.slice(start + 1)) {
+    if (/^\s*\[/.test(line)) break;
+    const m = line.match(/^([A-Za-z0-9_.-]+)\s*=/);
+    if (m) keys.push(m[1]);
+  }
+  return keys;
+}
+
+/** pyproject.toml without its `[tool.*]` tables, except the ones that list dependencies. */
+function pyprojectDependencyText(text: string): string {
+  let keep = true;
+  return text
+    .split('\n')
+    .filter((line) => {
+      const header = line.trim().match(/^\[([^\]]+)\]$/);
+      if (header) keep = !header[1].startsWith('tool.') || /^tool\.(?:poetry|uv)\b/.test(header[1]);
+      return keep;
+    })
+    .join('\n');
+}
+
 function detectPython(indexer: VirtualRepoIndexer, context: ProjectContext): void {
-  const indicators = [
-    'pyproject.toml',
-    'requirements.txt',
-    'Pipfile',
-    'setup.py',
-    'setup.cfg',
-    '.python-version',
-    'uv.lock',
-    'poetry.lock',
-  ];
-  const hasPython = indicators.some((f) => indexer.hasFile(f)) || indexer.findBySuffix('.py').length > 0;
-  if (!hasPython) return;
+  const pyFiles = indexer.findBySuffix('.py');
+  const hasManifest = PY_MANIFESTS.some((f) => indexer.hasFile(f));
+  if (!hasManifest && !indexer.hasFile('.python-version') && pyFiles.length === 0) return;
 
   context.explain_log.push('Analyzing Python ecosystem...');
+
+  // A test step that collects nothing fails the job: pytest and, since Python 3.12, unittest exit 5.
+  const testFiles = pyFiles.filter((f) => PYTEST_FILE_RE.test(baseName(f)) || UNITTEST_FILE_RE.test(baseName(f)));
+  const discoverable = (path: string) => {
+    const dirs = path.split('/').slice(0, -1);
+    return dirs.every((_, i) => indexer.hasFile(`${dirs.slice(0, i + 1).join('/')}/__init__.py`));
+  };
+  const pytestStyle = testFiles.some((f) => PYTEST_FILE_RE.test(baseName(f)));
+  const unittestStyle = testFiles.some((f) => UNITTEST_FILE_RE.test(baseName(f)) && discoverable(f));
+  if (!hasManifest && !pytestStyle && !unittestStyle) {
+    context.explain_log.push(
+      'Found Python files but no pyproject.toml, requirements.txt, setup.py, Pipfile or test files at the repository root; skipping the root Python job'
+    );
+    return;
+  }
 
   let runtimeVersion = '3.12';
   let versionSource = 'default';
 
   const pyVerFile = indexer.readText('.python-version');
   const toolVerFile = indexer.readText('.tool-versions');
+  const runtimeTxt = indexer.readText('runtime.txt')?.match(/python-(\d+\.\d+)/);
   const pyproject = indexer.readText('pyproject.toml');
 
   if (pyVerFile) {
@@ -277,6 +356,9 @@ function detectPython(indexer: VirtualRepoIndexer, context: ProjectContext): voi
       runtimeVersion = match[1];
       versionSource = '.tool-versions';
     }
+  } else if (runtimeTxt) {
+    runtimeVersion = runtimeTxt[1];
+    versionSource = 'runtime.txt';
   } else if (pyproject) {
     const reqMatch = pyproject.match(/(?:requires-python|python)\s*=\s*["'][^"']*?(\d+\.\d+)/);
     if (reqMatch) {
@@ -289,48 +371,85 @@ function detectPython(indexer: VirtualRepoIndexer, context: ProjectContext): voi
 
   let packageManager = 'pip';
   let installCmd = '';
+  let pipInstall = false;
+  let cacheDependencyPath: string | null = null;
+  let requirementFiles: string[] = [];
+  // Text of what the install puts in the environment, to tell installed tools from configured ones.
+  let installedText = '';
 
-  const syncFlags: string[] = [];
-  if (pyproject?.includes('[project.optional-dependencies]')) syncFlags.push('--all-extras');
-  if (pyproject?.includes('[dependency-groups]')) syncFlags.push('--all-groups');
+  const hasExtras = pyproject?.includes('[project.optional-dependencies]') ?? false;
+  const groups = pyproject ? tomlTableKeys(pyproject, '[dependency-groups]') : [];
+  const ciGroups = PY_CI_GROUPS.filter((g) => groups.includes(g));
 
-  if (indexer.hasFile('uv.lock')) {
+  if (indexer.hasFile('uv.lock') || pyproject?.includes('[tool.uv]')) {
+    // uv installs the `dev` group by default; never `--all-groups` (mirrors _uv_sync).
     packageManager = 'uv';
-    installCmd = ['uv sync --frozen', ...syncFlags].join(' ');
-    context.explain_log.push('Detected Package Manager: uv (via uv.lock)');
+    const flags = [
+      ...(hasExtras ? ['--all-extras'] : []),
+      ...ciGroups.filter((g) => g !== 'dev').map((g) => `--group ${g}`),
+    ];
+    installCmd = ['uv sync', ...(indexer.hasFile('uv.lock') ? ['--frozen'] : []), ...flags].join(' ');
+    installedText = pyprojectDependencyText(pyproject ?? '');
+    context.explain_log.push(`Detected Package Manager: uv (via ${indexer.hasFile('uv.lock') ? 'uv.lock' : 'pyproject.toml [tool.uv]'})`);
   } else if (indexer.hasFile('poetry.lock')) {
     packageManager = 'poetry';
     installCmd = 'poetry install --no-interaction';
+    installedText = pyprojectDependencyText(pyproject ?? '');
     context.explain_log.push('Detected Package Manager: poetry (via poetry.lock)');
   } else if (indexer.hasFile('Pipfile.lock') || indexer.hasFile('Pipfile')) {
     packageManager = 'pipenv';
     installCmd = 'pipenv install --deploy';
+    installedText = indexer.readText('Pipfile') ?? '';
     context.explain_log.push('Detected Package Manager: pipenv (via Pipfile)');
   } else if (indexer.hasFile('requirements.txt')) {
-    packageManager = 'pip';
-    installCmd = indexer.hasFile('requirements-dev.txt')
-      ? 'pip install -r requirements.txt -r requirements-dev.txt'
-      : 'pip install -r requirements.txt';
-    context.explain_log.push('Detected Package Manager: pip (via requirements.txt)');
-  } else if (pyproject) {
-    packageManager = 'pip';
-    if (pyproject.includes('[project.optional-dependencies]') && pyproject.includes('dev')) {
-      installCmd = "pip install -e '.[dev]'";
-    } else if (pyproject.includes('[project.optional-dependencies]') && pyproject.includes('test')) {
-      installCmd = "pip install -e '.[test]'";
-    } else {
-      installCmd = 'pip install -e .';
+    pipInstall = true;
+    const files = ['requirements.txt'];
+    requirementFiles = requirementsClosure(indexer, files);
+    for (const candidate of PY_DEV_REQUIREMENTS) {
+      if (indexer.hasFile(candidate) && !requirementFiles.includes(candidate)) {
+        files.push(candidate);
+        requirementFiles = requirementsClosure(indexer, files);
+      }
     }
+    installCmd = `pip install ${files.map((f) => `-r ${f}`).join(' ')}`;
+    cacheDependencyPath = 'requirements.txt';
+    installedText = requirementFiles
+      .map((f) => indexer.readText(f) ?? '')
+      .join('\n')
+      .split('\n')
+      .filter((l) => !l.trim().startsWith('-'))
+      .join('\n');
+    context.explain_log.push(`Detected Package Manager: pip (via ${requirementFiles.join(', ')})`);
+  } else if (pyproject) {
+    pipInstall = true;
+    const extra = /^dev\s*=/m.test(pyproject) && hasExtras ? 'dev' : /^test\s*=/m.test(pyproject) && hasExtras ? 'test' : null;
+    const parts = ['pip install', extra ? `-e '.[${extra}]'` : '-e .', ...ciGroups.map((g) => `--group ${g}`)];
+    installCmd = parts.join(' ');
+    // `pip install --group` (PEP 735) needs pip 25.1 or newer.
+    if (ciGroups.length) installCmd = `python -m pip install --upgrade pip && ${installCmd}`;
+    cacheDependencyPath = 'pyproject.toml';
+    installedText = pyprojectDependencyText(pyproject);
     context.explain_log.push(`Detected Package Manager: pip (via pyproject.toml, cmd: ${installCmd})`);
+  } else if (indexer.hasFile('setup.py')) {
+    pipInstall = true;
+    installCmd = 'pip install -e .';
+    cacheDependencyPath = 'setup.py';
+    context.explain_log.push(`Detected Package Manager: pip (via setup.py, cmd: ${installCmd})`);
   }
 
-  const depsText = ['pyproject.toml', 'requirements.txt', 'Pipfile', 'setup.py']
+  const depsText = [
+    ...['pyproject.toml', 'requirements.txt', 'Pipfile', 'setup.py'],
+    ...requirementFiles.filter((f) => f !== 'requirements.txt'),
+  ]
     .map((f) => indexer.readText(f) ?? '')
     .join('\n');
   const depsLower = depsText.toLowerCase();
+  const installedLower = installedText.toLowerCase();
+  const isInstalled = (name: string) => new RegExp(`(^|[\\s"',\\[])${name}(?![\\w.])`, 'm').test(installedLower);
 
   if (!installCmd) {
-    installCmd = 'python -m pip install --upgrade pip' + (depsLower.includes('pytest') ? ' pytest' : '');
+    pipInstall = true;
+    installCmd = 'python -m pip install --upgrade pip';
     context.explain_log.push('No lockfile or manifest found; using minimal pip setup');
   }
 
@@ -346,27 +465,48 @@ function detectPython(indexer: VirtualRepoIndexer, context: ProjectContext): voi
     context.explain_log.push(`Detected Framework: ${framework}`);
   }
 
-  let testCmd = 'python -m unittest discover';
-  if (depsLower.includes('pytest') || indexer.hasFile('pytest.ini') || depsText.includes('[tool.pytest')) {
-    // `python -m pytest` puts the repo root on sys.path, so flat layouts import.
-    testCmd = 'python -m pytest';
-    context.explain_log.push('Detected Test Runner: pytest (run as python -m pytest)');
-  } else if (depsLower.includes('django') && indexer.hasFile('manage.py')) {
-    testCmd = 'python manage.py test';
+  let testCmd: string | null = null;
+  if (testFiles.length && depsLower.includes('django') && indexer.hasFile('manage.py') && !isInstalled('pytest-django')) {
+    testCmd = `${cmdPrefix}python manage.py test`;
     context.explain_log.push('Detected Test Runner: django manage.py test');
+  } else if (pytestStyle) {
+    // `python -m pytest` puts the repo root on sys.path, so flat layouts import.
+    testCmd = `${cmdPrefix}python -m pytest`;
+    context.explain_log.push('Detected Test Runner: pytest (run as python -m pytest)');
+    if (!isInstalled('pytest')) {
+      if (pipInstall) installCmd += ' pytest';
+      else if (packageManager === 'uv') testCmd = 'uv run --with pytest python -m pytest';
+    }
+  } else if (unittestStyle) {
+    testCmd = `${cmdPrefix}python -m unittest discover`;
+    context.explain_log.push('Detected Test Runner: unittest');
+  } else {
+    context.explain_log.push(
+      'No Python tests for pytest or unittest to collect (test_*.py, *_test.py, or test*.py inside a package); skipping the test step'
+    );
   }
 
+  // A linter runs only when the install puts it in the environment (mirrors python_detector.py).
   let lintCmd: string | null = null;
-  if (depsLower.includes('ruff') || depsText.includes('[tool.ruff')) {
-    lintCmd = 'ruff check .';
+  if (isInstalled('ruff')) {
+    lintCmd = `${cmdPrefix}ruff check .`;
     context.explain_log.push('Detected Linter: ruff');
-  } else if (depsLower.includes('flake8')) {
-    lintCmd = 'flake8 .';
+  } else if (isInstalled('flake8')) {
+    lintCmd = `${cmdPrefix}flake8 .`;
     context.explain_log.push('Detected Linter: flake8');
+  } else {
+    const configured =
+      depsText.includes('[tool.ruff') || indexer.hasFile('ruff.toml') || indexer.hasFile('.ruff.toml')
+        ? 'ruff'
+        : indexer.hasFile('.flake8') || depsText.includes('[tool.flake8]')
+          ? 'flake8'
+          : null;
+    if (configured) {
+      context.explain_log.push(
+        `Skipping ${configured}: it is configured but isn't in the dependencies the job installs (add it to the dev dependencies to lint in CI)`
+      );
+    }
   }
-
-  testCmd = `${cmdPrefix}${testCmd}`;
-  if (lintCmd) lintCmd = `${cmdPrefix}${lintCmd}`;
 
   if (['psycopg', 'asyncpg', 'postgresql', 'pgvector'].some((d) => depsLower.includes(d))) {
     addServiceIfMissing(
@@ -412,6 +552,7 @@ function detectPython(indexer: VirtualRepoIndexer, context: ProjectContext): voi
     working_dir: '.',
     framework,
     confidence: versionSource !== 'default' ? 0.98 : 0.85,
+    cache_dependency_path: cacheDependencyPath,
   };
   context.languages.push(lang);
 }
@@ -1190,8 +1331,9 @@ function synthesizeGitHubActions(context: ProjectContext, policy: HeurixPolicy):
           '        with:',
           `          python-version: '${lang.runtime_version}'`
         );
-        if (lang.install_cmd.includes('requirements') || lang.install_cmd.includes('pip install -e')) {
-          lines.push('          cache: pip');
+        // Without a dependency file to key on, setup-python's pip cache looks for requirements.txt and fails.
+        if (lang.cache_dependency_path) {
+          lines.push('          cache: pip', `          cache-dependency-path: ${lang.cache_dependency_path}`);
         }
         lines.push('      - name: Install dependencies', `        run: ${lang.install_cmd}`);
       }

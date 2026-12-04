@@ -4,16 +4,19 @@ Heurix uses eight modular, deterministic detectors (`BaseDetector` subclasses) t
 
 ## 1. Python (`PythonDetector`)
 
-- **Trigger signals:** `pyproject.toml`, `requirements.txt`, `Pipfile`, `setup.py`, `setup.cfg`, `.python-version`, `uv.lock`, `poetry.lock`, or `*.py` files.
-- **Version pinning:** Checks `.python-version`, `.tool-versions`, and `pyproject.toml` (`project.requires-python` or `tool.poetry.dependencies.python`). Defaults to `3.12`.
+- **Trigger signals:** `pyproject.toml`, `requirements.txt`, `Pipfile`, `setup.py`, `setup.cfg`, `uv.lock`, `poetry.lock`, or test files (`test_*.py`, `*_test.py`, or `test*.py` inside a package). Python scripts alone (build helpers, seed data, doc tools) don't add a job, because there is nothing to install or test.
+- **Version pinning:** Checks `.python-version`, `.tool-versions`, `runtime.txt` (`python-3.12.1`), and `pyproject.toml` (`project.requires-python` or `tool.poetry.dependencies.python`). Defaults to `3.12`.
 - **Package managers & lockfiles:**
-  - `uv.lock` → `uv sync --frozen` (uses `astral-sh/setup-uv@v10.4.0` with cache enabled)
+  - `uv.lock` → `uv sync --frozen`, or `uv sync` for `[tool.uv]` without a lockfile (uses `astral-sh/setup-uv@v10.4.0` with cache enabled). uv installs its default groups (`dev`, or `[tool.uv] default-groups`); Heurix adds `--group` for `test`, `tests`, `testing`, `lint` and `linting` groups, and for the group that holds pytest when no other installed group does. Groups and extras named in `[tool.uv] conflicts` are left out; otherwise every extra is installed with `--all-extras`. `--all-groups` is never used: it pulls in docs toolchains, and groups that pin different Django or Python versions can't be installed together.
   - `poetry.lock` → `poetry install --no-interaction` (uses `snok/install-poetry@v1`)
   - `Pipfile` / `Pipfile.lock` → `pipenv install --deploy`
-  - `requirements.txt` (+ `requirements-dev.txt`) → `pip install -r requirements.txt`
-  - `pyproject.toml` → `pip install -e '.[dev]'` / `'.[test]'` / `'.'`
+  - `requirements.txt` → `pip install -r requirements.txt`, plus `requirements-dev.txt`, `requirements-test.txt` or `requirements/{dev,development,test,tests,testing}.txt` when they exist and `requirements.txt` doesn't already include them. `-r` includes are followed (relative to each file) to find frameworks and installed tools; `-c` constraints install nothing.
+  - `pyproject.toml` → `pip install -e '.[dev]'` / `'.[test]'` / `'.'`. `[dependency-groups]` (PEP 735) is a packaging standard, not a uv signal: without `uv.lock` or `[tool.uv]` the `dev`, `test` and `lint` groups are installed with `pip install --group`, after upgrading pip to a version that supports it.
+  - `setup.py` alone → `pip install -e .`
 - **Frameworks:** `FastAPI`, `Streamlit`, `Django`, `Flask`.
-- **Tests & linters:** `pytest`, `python manage.py test`, `python -m unittest discover`; `ruff check .`, `flake8 .`. Automatically prefixes commands with `uv run` or `poetry run` when using isolated lockfiles.
+- **Tests:** a test step is generated only when there is something to collect, because pytest and, since Python 3.12, unittest exit with status 5 when they find no tests. `test_*.py` / `*_test.py` files (or a pytest config with `python_files` or `--doctest-modules`) → `python -m pytest`, adding `pytest` to the pip install (or running `uv run --with pytest`) when the job doesn't already install it. Django with `manage.py` and no `pytest-django` → `python manage.py test`. Only `test*.py` modules inside packages → `python -m unittest discover`. A workspace root doesn't count its members' tests. E2E steps need Python files in `tests/e2e/` or `e2e/`.
+- **Linters:** `ruff check .` or `flake8 .` only when the job installs ruff or flake8 (or a flake8 plugin). A linter that is configured but only runs from pre-commit hooks or an uninstalled requirements file is skipped, and the reasoning log says why. Commands are prefixed with `uv run` or `poetry run` when using isolated lockfiles.
+- **Upgrading:** re-running `hx generate` removes the test, lint and E2E steps that Heurix 0.6.0 and earlier generated when the regenerated job has none, as long as they are unedited and not marked `# @heurix:preserve`.
 - **Backing services inferred:** `psycopg2` / `asyncpg` / `postgresql` / `pgvector` → `postgres:16-alpine` (port 5432); `redis` / `aioredis` / `celery` → `redis:7-alpine` (port 6379).
 
 ## 2. Node.js / TypeScript (`NodeDetector`)

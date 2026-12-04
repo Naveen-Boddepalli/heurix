@@ -248,6 +248,10 @@ _DEV_REQUIREMENTS_FILES = (
     "requirements/tests.txt",
     "requirements/testing.txt",
 )
+# The runner has no pipenv, and `pipenv install` leaves out [dev-packages], where the test runner
+# and linters usually are. `--deploy` fails the job when Pipfile.lock is out of date.
+_PIPENV_INSTALL_LOCKED = "pip install pipenv && pipenv install --deploy --dev"
+_PIPENV_INSTALL = "pip install pipenv && pipenv install --dev"
 _REQ_NAME_RE = re.compile(r"^\s*([A-Za-z0-9](?:[A-Za-z0-9._-]*[A-Za-z0-9])?)\s*(?:\[([^\]]*)\])?")
 _REQ_INCLUDE_RE = re.compile(r"^(?:-r|--requirement)(?:\s*=\s*|\s*)(\S+)$")
 _EGG_RE = re.compile(r"#egg=([A-Za-z0-9._-]+)")
@@ -523,9 +527,9 @@ class PythonDetector(BaseDetector):
         if indexer.has_file("poetry.lock"):
             return ("poetry", "poetry install --no-interaction", "poetry.lock")
         if indexer.has_file("Pipfile.lock"):
-            return ("pipenv", "pipenv install --deploy", "Pipfile.lock")
+            return ("pipenv", _PIPENV_INSTALL_LOCKED, "Pipfile.lock")
         if indexer.has_file("Pipfile"):
-            return ("pipenv", "pipenv install --deploy", "Pipfile")
+            return ("pipenv", _PIPENV_INSTALL, "Pipfile")
         return None
 
     def _analyze_python_dir(
@@ -668,7 +672,7 @@ class PythonDetector(BaseDetector):
             context.add_explain(f"Detected Package Manager: poetry (via {poetry_lock})")
         elif indexer.has_file(pipfile_lock) or indexer.has_file(pipfile):
             package_manager = "pipenv"
-            install_cmd = "pipenv install --deploy"
+            install_cmd = _PIPENV_INSTALL_LOCKED if indexer.has_file(pipfile_lock) else _PIPENV_INSTALL
             cache_dependency_path = pipfile_lock if indexer.has_file(pipfile_lock) else pipfile
             installed = _pipfile_names(indexer.read_text(pipfile) or "")
             context.add_explain(f"Detected Package Manager: pipenv (via {pipfile})")
@@ -753,6 +757,8 @@ class PythonDetector(BaseDetector):
             cmd_prefix = "uv run "
         elif package_manager == "poetry":
             cmd_prefix = "poetry run "
+        elif package_manager == "pipenv":
+            cmd_prefix = "pipenv run "
 
         if "fastapi" in deps_lower:
             framework = "FastAPI"

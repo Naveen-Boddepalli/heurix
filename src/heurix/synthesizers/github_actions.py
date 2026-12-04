@@ -498,6 +498,8 @@ def _playwright_install_cmd(unit: _BuildUnit) -> str:
             base = "uv run playwright install --with-deps"
         elif unit.package_manager == "poetry":
             base = "poetry run playwright install --with-deps"
+        elif unit.package_manager == "pipenv":
+            base = "pipenv run playwright install --with-deps"
         else:
             base = "playwright install --with-deps"
     elif unit.package_manager == "pnpm":
@@ -620,11 +622,17 @@ def _build_runtime_setup_steps(
             py_with = {}
             if effective_version:
                 py_with["python-version"] = effective_version
-            if install_cmd and ("requirements" in install_cmd or "pip install -e" in install_cmd):
-                py_with["cache"] = "pip"
-            if cache_dep_path:
-                py_with.setdefault("cache", "pip")
-                py_with["cache-dependency-path"] = cache_dep_path
+            if unit.package_manager == "pipenv":
+                # setup-python's pipenv cache is keyed on Pipfile.lock and fails without one.
+                if cache_dep_path and cache_dep_path.endswith("Pipfile.lock"):
+                    py_with["cache"] = "pipenv"
+                    py_with["cache-dependency-path"] = cache_dep_path
+            else:
+                if install_cmd and ("requirements" in install_cmd or "pip install -e" in install_cmd):
+                    py_with["cache"] = "pip"
+                if cache_dep_path:
+                    py_with.setdefault("cache", "pip")
+                    py_with["cache-dependency-path"] = cache_dep_path
             steps.append(
                 _action(
                     py_label,

@@ -228,7 +228,7 @@ _RETIRED_GOLANGCI_STEP = ("run golangci-lint", "golangci/golangci-lint-action", 
 # with no tests to collect (pytest and, since Python 3.12, unittest exit with status 5), a linter
 # the job never installed, an E2E step with no E2E tests. When the regenerated job has no such
 # step, an unedited old one is dropped: (step name, `run` pattern, reason).
-_PY_PREFIX = r"(?:(?:uv run(?: --with pytest)?|poetry run) )?"
+_PY_PREFIX = r"(?:(?:uv run(?: --with pytest)?|poetry run|pipenv run) )?"
 _RETIRED_RUN_STEPS: tuple[tuple[str, re.Pattern[str], str], ...] = (
     (
         "run tests (python)",

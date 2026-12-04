@@ -398,8 +398,12 @@ function detectPython(indexer: VirtualRepoIndexer, context: ProjectContext): voi
     context.explain_log.push('Detected Package Manager: poetry (via poetry.lock)');
   } else if (indexer.hasFile('Pipfile.lock') || indexer.hasFile('Pipfile')) {
     packageManager = 'pipenv';
-    installCmd = 'pipenv install --deploy';
+    // The runner has no pipenv, and `pipenv install` leaves out [dev-packages] (mirrors python_detector.py).
+    installCmd = indexer.hasFile('Pipfile.lock')
+      ? 'pip install pipenv && pipenv install --deploy --dev'
+      : 'pip install pipenv && pipenv install --dev';
     installedText = indexer.readText('Pipfile') ?? '';
+    cacheDependencyPath = indexer.hasFile('Pipfile.lock') ? 'Pipfile.lock' : null;
     context.explain_log.push('Detected Package Manager: pipenv (via Pipfile)');
   } else if (indexer.hasFile('requirements.txt')) {
     pipInstall = true;
@@ -453,7 +457,14 @@ function detectPython(indexer: VirtualRepoIndexer, context: ProjectContext): voi
     context.explain_log.push('No lockfile or manifest found; using minimal pip setup');
   }
 
-  const cmdPrefix = packageManager === 'uv' ? 'uv run ' : packageManager === 'poetry' ? 'poetry run ' : '';
+  const cmdPrefix =
+    packageManager === 'uv'
+      ? 'uv run '
+      : packageManager === 'poetry'
+        ? 'poetry run '
+        : packageManager === 'pipenv'
+          ? 'pipenv run '
+          : '';
 
   let framework: string | null = null;
   if (depsLower.includes('fastapi')) framework = 'FastAPI';
@@ -1333,7 +1344,8 @@ function synthesizeGitHubActions(context: ProjectContext, policy: HeurixPolicy):
         );
         // Without a dependency file to key on, setup-python's pip cache looks for requirements.txt and fails.
         if (lang.cache_dependency_path) {
-          lines.push('          cache: pip', `          cache-dependency-path: ${lang.cache_dependency_path}`);
+          const cache = lang.package_manager === 'pipenv' ? 'pipenv' : 'pip';
+          lines.push(`          cache: ${cache}`, `          cache-dependency-path: ${lang.cache_dependency_path}`);
         }
         lines.push('      - name: Install dependencies', `        run: ${lang.install_cmd}`);
       }

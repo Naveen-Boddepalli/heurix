@@ -597,3 +597,30 @@ def test_install_only_job_is_renamed_when_a_language_is_added(tmp_path: Path):
     doc, out = _regenerate(root)
     assert sorted(doc["jobs"]) == ["test-node", "test-python"]
     assert "jobs.test: renamed to jobs.test-python" in " ".join(out.split())
+
+
+# --- pipenv ------------------------------------------------------------------------------------
+
+PIPFILE = '[packages]\nrequests = "*"\n\n[dev-packages]\npytest = "*"\nruff = "*"\n'
+
+
+def test_pipenv_installs_pipenv_and_dev_packages_and_runs_through_it(tmp_path: Path):
+    # The job called `pipenv` without installing it, skipped [dev-packages] (pytest, ruff), and
+    # ran the tests outside pipenv's virtualenv.
+    root = _write(tmp_path, {"Pipfile": PIPFILE, "Pipfile.lock": "{}", "tests/test_api.py": TEST_FILE})
+    py = _py(root)
+    assert py.install_cmd == "pip install pipenv && pipenv install --deploy --dev"
+    assert py.test_cmd == "pipenv run python -m pytest"
+    assert py.lint_cmd == "pipenv run ruff check ."
+    steps = _ci(root)["jobs"]["test"]["steps"]
+    setup = next(s for s in steps if "actions/setup-python" in str(s.get("uses", "")))
+    assert setup["with"]["cache"] == "pipenv"
+    assert setup["with"]["cache-dependency-path"] == "Pipfile.lock"
+
+
+def test_pipfile_without_lock_is_not_deployed_or_cached(tmp_path: Path):
+    root = _write(tmp_path, {"Pipfile": PIPFILE, "test_api.py": TEST_FILE})
+    assert _py(root).install_cmd == "pip install pipenv && pipenv install --dev"
+    steps = _ci(root)["jobs"]["test"]["steps"]
+    setup = next(s for s in steps if "actions/setup-python" in str(s.get("uses", "")))
+    assert "cache" not in (setup.get("with") or {})

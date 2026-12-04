@@ -48,6 +48,7 @@ export const ACTION_VERSIONS: Record<string, string> = {
   'dtolnay/rust-toolchain': 'stable',
   'Swatinem/rust-cache': 'v2',
   'actions/setup-go': 'v7',
+  'golangci/golangci-lint-action': 'v9',
   'amondnet/vercel-action': 'v25',
   'FirebaseExtended/action-hosting-deploy': 'v0',
 };
@@ -464,22 +465,27 @@ function detectNode(indexer: VirtualRepoIndexer, context: ProjectContext): void 
 
   let packageManager = 'npm';
   let installCmd = 'npm install';
+  let lockfile: string | null = null;
 
   if (indexer.hasFile('pnpm-lock.yaml')) {
     packageManager = 'pnpm';
     installCmd = 'pnpm i --frozen-lockfile';
+    lockfile = 'pnpm-lock.yaml';
     context.explain_log.push('Detected Package Manager: pnpm (via pnpm-lock.yaml)');
   } else if (indexer.hasFile('yarn.lock')) {
     packageManager = 'yarn';
     installCmd = 'yarn install --frozen-lockfile';
+    lockfile = 'yarn.lock';
     context.explain_log.push('Detected Package Manager: yarn (via yarn.lock)');
   } else if (indexer.hasFile('bun.lockb') || indexer.hasFile('bun.lock')) {
     packageManager = 'bun';
     installCmd = 'bun install --frozen-lockfile';
+    lockfile = indexer.hasFile('bun.lock') ? 'bun.lock' : 'bun.lockb';
     context.explain_log.push('Detected Package Manager: bun (via bun.lock)');
   } else if (indexer.hasFile('package-lock.json')) {
     packageManager = 'npm';
     installCmd = 'npm ci';
+    lockfile = 'package-lock.json';
     context.explain_log.push('Detected Package Manager: npm (via package-lock.json)');
   } else {
     context.explain_log.push('Detected Package Manager: npm');
@@ -619,6 +625,7 @@ function detectNode(indexer: VirtualRepoIndexer, context: ProjectContext): void 
     working_dir: '.',
     framework,
     confidence: versionSource !== 'default' ? 0.98 : 0.88,
+    cache_dependency_path: lockfile,
   });
 }
 
@@ -669,6 +676,45 @@ function detectRust(indexer: VirtualRepoIndexer, context: ProjectContext): void 
   });
 }
 
+const GOLANGCI_CONFIG_NAMES = ['.golangci.yml', '.golangci.yaml', '.golangci.toml', '.golangci.json'];
+
+/**
+ * `golangci-lint run` with a golangci-lint v2 config, otherwise null; mirrors
+ * _detect_golangci_lint in detectors/go_detector.py. Without a config the default linters
+ * usually fail an unprepared codebase, and a v1 config needs golangci-lint v1, which can't
+ * type-check current Go.
+ */
+function detectGolangciLint(indexer: VirtualRepoIndexer, context: ProjectContext): string | null {
+  const config = GOLANGCI_CONFIG_NAMES.find((name) => indexer.hasFile(name));
+  if (!config) {
+    context.explain_log.push('No golangci-lint config; skipping the lint step (add .golangci.yml to enable it)');
+    return null;
+  }
+  const content = indexer.readText(config) ?? '';
+  let isV2 = false;
+  if (config.endsWith('.json')) {
+    try {
+      const data = JSON.parse(content) as unknown;
+      isV2 = typeof data === 'object' && data !== null && String((data as { version?: unknown }).version ?? '').trim() === '2';
+    } catch {
+      isV2 = false;
+    }
+  } else {
+    // A top-level `version = "2"` (TOML) or `version: "2"` (YAML).
+    const sep = config.endsWith('.toml') ? '=' : ':';
+    isV2 = new RegExp(`^version\\s*${sep}\\s*["']?2["']?\\s*(?:#.*)?$`, 'm').test(content);
+  }
+  if (isV2) {
+    context.explain_log.push(`Detected Linter: golangci-lint v2 (via ${config})`);
+    return 'golangci-lint run';
+  }
+  context.explain_log.push(
+    `Skipping golangci-lint: ${config} uses the v1 config format, which current golangci-lint can't read. ` +
+      "Run 'golangci-lint migrate' to convert it, then re-run hx generate."
+  );
+  return null;
+}
+
 function detectGo(indexer: VirtualRepoIndexer, context: ProjectContext): void {
   if (!indexer.hasFile('go.mod') && indexer.findBySuffix('.go').length === 0) return;
   context.explain_log.push('Analyzing Go ecosystem...');
@@ -704,7 +750,7 @@ function detectGo(indexer: VirtualRepoIndexer, context: ProjectContext): void {
     install_cmd: 'go mod download',
     build_cmd: 'go build -v ./...',
     test_cmd: 'go test -v -race -cover ./...',
-    lint_cmd: 'golangci-lint run',
+    lint_cmd: detectGolangciLint(indexer, context),
     working_dir: '.',
     framework,
     confidence: 0.95,
@@ -716,7 +762,15 @@ function detectCpp(indexer: VirtualRepoIndexer, context: ProjectContext): void {
   const hasCppSources = ['.cpp', '.cc', '.hpp', '.c', '.h'].some(
     (ext) => indexer.findBySuffix(ext).length > 0
   );
-  if (!indicators.some((f) => indexer.hasFile(f)) && !hasCppSources) return;
+  // Sources alone (a C extension in a Python package, vendored code) have nothing to build with.
+  if (!indicators.some((f) => indexer.hasFile(f)) && !(indexer.hasFile('Makefile') && hasCppSources)) {
+    if (hasCppSources) {
+      context.explain_log.push(
+        'Found C/C++ source files but no CMakeLists.txt, Makefile, Conan or vcpkg manifest at the repository root; skipping the C/C++ job'
+      );
+    }
+    return;
+  }
 
   context.explain_log.push('Analyzing C / C++ ecosystem...');
 
@@ -756,8 +810,19 @@ function detectCpp(indexer: VirtualRepoIndexer, context: ProjectContext): void {
 
   let lintCmd: string | null = null;
   if (indexer.hasFile('.clang-tidy')) {
-    lintCmd = 'clang-tidy -p build';
-    context.explain_log.push('Detected Linter: clang-tidy (via .clang-tidy)');
+    if (indexer.hasFile('CMakeLists.txt')) {
+      // run-clang-tidy lints every file in build/compile_commands.json.
+      lintCmd = 'run-clang-tidy -p build';
+      const exportFlag = '-DCMAKE_EXPORT_COMPILE_COMMANDS=ON';
+      if (!buildCmd.includes(exportFlag)) {
+        buildCmd = buildCmd.replace('cmake -B build -S .', `cmake -B build -S . ${exportFlag}`);
+      }
+      context.explain_log.push('Detected Linter: clang-tidy (via .clang-tidy)');
+    } else {
+      context.explain_log.push(
+        'Skipping clang-tidy: .clang-tidy found, but without CMakeLists.txt there is no compile_commands.json for it to read'
+      );
+    }
   }
 
   context.languages.push({
@@ -1141,7 +1206,8 @@ function synthesizeGitHubActions(context: ProjectContext, policy: HeurixPolicy):
           uses('actions/setup-node'),
           '        with:',
           `          node-version: ${lang.runtime_version}`,
-          '          cache: pnpm'
+          // setup-node fails the job when caching is on and no lockfile exists.
+          ...(lang.cache_dependency_path ? ['          cache: pnpm'] : [])
         );
       } else if (lang.package_manager === 'bun') {
         lines.push(
@@ -1156,7 +1222,9 @@ function synthesizeGitHubActions(context: ProjectContext, policy: HeurixPolicy):
           uses('actions/setup-node'),
           '        with:',
           `          node-version: ${lang.runtime_version}`,
-          `          cache: ${lang.package_manager === 'yarn' ? 'yarn' : 'npm'}`
+          ...(lang.cache_dependency_path
+            ? [`          cache: ${lang.package_manager === 'yarn' ? 'yarn' : 'npm'}`]
+            : [])
         );
       }
       lines.push('      - name: Install dependencies', `        run: ${lang.install_cmd}`);
@@ -1195,6 +1263,19 @@ function synthesizeGitHubActions(context: ProjectContext, policy: HeurixPolicy):
       }
       if (lang.lint_cmd) {
         lines.push(`      - name: Lint code (${lang.language})`, `        run: ${lang.lint_cmd}`);
+      }
+    } else if (lang.language === 'go') {
+      // The detector only sets lint_cmd for a golangci-lint v2 config.
+      if (lang.lint_cmd) {
+        lines.push(
+          '      - name: Run golangci-lint',
+          uses('golangci/golangci-lint-action'),
+          '        with:',
+          '          version: latest'
+        );
+      }
+      if (lang.build_cmd) {
+        lines.push(`      - name: Build (${lang.language})`, `        run: ${lang.build_cmd}`);
       }
     } else {
       if (lang.lint_cmd) {

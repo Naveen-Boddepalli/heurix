@@ -20,10 +20,7 @@ def _join(base_dir: str, fname: str) -> str:
     return fname if base_dir == "." else f"{base_dir}/{fname}"
 
 
-def _has_root_cpp(indexer: RepoIndexer, cpp_sub_dirs: Sequence[str]) -> bool:
-    if any(indexer.has_file(f) for f in _STRICT_ROOT_INDICATORS):
-        return True
-
+def _has_root_sources(indexer: RepoIndexer, cpp_sub_dirs: Sequence[str]) -> bool:
     if not cpp_sub_dirs:
         return any(bool(indexer.find_files(pat)) for pat in _CPP_SOURCE_PATTERNS)
 
@@ -36,6 +33,17 @@ def _has_root_cpp(indexer: RepoIndexer, cpp_sub_dirs: Sequence[str]) -> bool:
                 continue
             return True
     return False
+
+
+def _has_root_cpp(indexer: RepoIndexer, cpp_sub_dirs: Sequence[str]) -> bool:
+    """
+    A root C/C++ project needs a build system the generated job can run. Source files alone
+    (a test fixture such as tests/ext.c in a Python package) would give `cmake -S .` with no
+    CMakeLists.txt, which fails.
+    """
+    if any(indexer.has_file(f) for f in _STRICT_ROOT_INDICATORS):
+        return True
+    return indexer.has_file("Makefile") and _has_root_sources(indexer, cpp_sub_dirs)
 
 
 class CppDetector(BaseDetector):
@@ -97,9 +105,21 @@ class CppDetector(BaseDetector):
                 version_source = "CMakeLists.txt"
 
         lint_cmd: str | None = None
-        if indexer.has_file(_join(base_dir, ".clang-tidy")):
-            lint_cmd = "clang-tidy -p build"
-            context.add_explain(f"Detected Linter{scope_label}: clang-tidy (via {_join(base_dir, '.clang-tidy')})")
+        clang_tidy_path = _join(base_dir, ".clang-tidy")
+        if indexer.has_file(clang_tidy_path):
+            if indexer.has_file(cmake_path):
+                # run-clang-tidy lints every file in build/compile_commands.json; plain
+                # `clang-tidy -p build` exits with "no input files specified".
+                lint_cmd = "run-clang-tidy -p build"
+                export_flag = "-DCMAKE_EXPORT_COMPILE_COMMANDS=ON"
+                if export_flag not in build_cmd:
+                    build_cmd = build_cmd.replace("cmake -B build -S .", f"cmake -B build -S . {export_flag}", 1)
+                context.add_explain(f"Detected Linter{scope_label}: clang-tidy (via {clang_tidy_path})")
+            else:
+                context.add_explain(
+                    f"Skipping clang-tidy{scope_label}: {clang_tidy_path} found, but without CMakeLists.txt "
+                    "there is no compile_commands.json for it to read"
+                )
 
         final_install = install_cmd or "echo 'No package manager'"
         lang_ctx = LanguageContext(
@@ -163,6 +183,11 @@ class CppDetector(BaseDetector):
                     add_monorepo_pkg=True,
                 )
         else:
+            if not cpp_sub_dirs and _has_root_sources(indexer, cpp_sub_dirs):
+                context.add_explain(
+                    "Found C/C++ source files but no CMakeLists.txt, Makefile, Conan or vcpkg manifest at the "
+                    "repository root; skipping the C/C++ job"
+                )
             for idx, sub_dir in enumerate(cpp_sub_dirs):
                 self._analyze_cpp_dir(
                     indexer,

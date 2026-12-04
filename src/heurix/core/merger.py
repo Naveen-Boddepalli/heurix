@@ -202,6 +202,27 @@ def _reconcile_action_ref(existing_uses: Any, new_uses: Any, keep_existing: bool
     return f"{new_action}@{ex_ref}"
 
 
+# golangci-lint step written by Heurix 0.6.0 and earlier. v1.57 was built with Go 1.22, can't
+# type-check newer modules and can't read v2 configs. Heurix now generates a lint step only for
+# a v2 config, so this one is dropped on regeneration unless the user preserved it.
+_RETIRED_GOLANGCI_STEP = ("run golangci-lint", "golangci/golangci-lint-action", "v1.57")
+
+
+def _is_retired_generated_step(step: Any) -> bool:
+    """True for a step that an earlier Heurix generated and no longer works as written."""
+    if not isinstance(step, (dict, CommentedMap)):
+        return False
+    with_cfg = step.get("with")
+    if not isinstance(with_cfg, (dict, CommentedMap)) or set(with_cfg) - {"version", "working-directory"}:
+        return False
+    name, action, version = _RETIRED_GOLANGCI_STEP
+    return (
+        _normalize_step_name(step) == name
+        and _normalize_step_uses(step) == action
+        and str(with_cfg.get("version", "")).strip() == version
+    )
+
+
 def _normalize_step_name(step: Any) -> str | None:
     """Return normalized lowercase name for a workflow step."""
     if not isinstance(step, (dict, CommentedMap)):
@@ -1116,6 +1137,12 @@ class SmartMerger:
 
         def _append_existing(ex_idx: int) -> None:
             step = existing_steps[ex_idx]
+            if ex_idx not in ex_to_new and not ex_preserved[ex_idx] and _is_retired_generated_step(step):
+                self.retired.append(
+                    f"jobs.{job_id}.steps['{step.get('name')}']: removed (golangci-lint v1.57 can't lint current "
+                    "Go modules; add a golangci-lint v2 config to get a lint step back)"
+                )
+                return
             if ex_idx + 1 in step_comments:
                 _strip_parked_comments(step, step_comments[ex_idx + 1][1])
             elif ex_idx < len(existing_steps) - 1:

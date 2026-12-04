@@ -23,8 +23,9 @@ Heurix uses eight modular, deterministic detectors (`BaseDetector` subclasses) t
 - **Package managers:**
   - `pnpm-lock.yaml` → `pnpm i --frozen-lockfile` (`pnpm/action-setup@v6` + `cache: 'pnpm'`)
   - `yarn.lock` → `yarn install --frozen-lockfile` (`cache: 'yarn'`)
-  - `bun.lockb` / `bun.lock` → `bun install --frozen-lockfile` (`oven-sh/setup-bun@v2`)
+  - `bun.lockb` / `bun.lock` → `bun install --frozen-lockfile` (`oven-sh/setup-bun@v2`); the `test` script runs as `bun run test`, because `bun test` is Bun's own test runner
   - `package-lock.json` → `npm ci` (`cache: 'npm'`)
+  - No lockfile → `npm install` (`pnpm install` with only `pnpm-workspace.yaml`), with no `cache:` on `actions/setup-node`, which fails the job when caching is on and there is no lockfile to key it on
 - **Monorepo topology:** Detects `pnpm-workspace.yaml`, `turbo.json`, `nx.json`, or `package.json` `workspaces`, enumerating sub-packages and adding path triggers & Dependabot directories.
 - **Frameworks, test runners & services:** `Next.js`, `Express`, `NestJS`, `Vite`, `Nuxt`; `vitest`, `jest`, `playwright` (the generated job installs only the browsers named by `browserName`, `channel`, `devices[...]` or `chromium/firefox/webkit.launch` in `playwright.config.*` or the files the E2E script runs, or every browser when none is named); infers `postgres` (from `pg`, `prisma`, `typeorm`), `redis` (from `ioredis`, `redis`, `bullmq`), and `mongodb` (from `mongoose`, `mongodb`).
 
@@ -40,13 +41,14 @@ Heurix uses eight modular, deterministic detectors (`BaseDetector` subclasses) t
 - **Trigger signals:** `go.mod` or `*.go` files.
 - **Version pinning:** Parses the `go <version>` directive from `go.mod` (defaults to `1.22`).
 - **Frameworks:** `Gin`, `Echo`, `Fiber`.
-- **Synthesized commands:** `go mod download`, `golangci-lint run`, `go build -v ./...`, `go test -v -race -cover ./...` paired with `actions/setup-go@v7`.
+- **Synthesized commands:** `go mod download`, `go build -v ./...`, `go test -v -race -cover ./...` paired with `actions/setup-go@v7`.
+- **Linting:** a lint step (`golangci/golangci-lint-action@v9` with `version: latest`) is added only when the module or a parent directory has a golangci-lint v2 config: `.golangci.yml`, `.golangci.yaml`, `.golangci.toml` or `.golangci.json` with top-level `version: "2"`. Without a config, golangci-lint's default linters usually fail a codebase that wasn't written for them. A v1-format config needs golangci-lint v1, whose last release can't type-check current Go, so it is skipped with a hint to run `golangci-lint migrate`. Re-running `hx generate` removes the `golangci-lint v1.57` step that Heurix 0.6.0 and earlier generated, unless it is marked `# @heurix:preserve` or was edited by hand.
 
 ## 5. C / C++ (`CppDetector`)
 
-- **Trigger signals:** `CMakeLists.txt`, `conanfile.txt`, `conanfile.py`, `vcpkg.json`, or `*.cpp`/`*.cc`/`*.hpp`/`*.c`/`*.h` files.
+- **Trigger signals:** `CMakeLists.txt`, `conanfile.txt`, `conanfile.py`, `vcpkg.json`, or a `Makefile` next to `*.cpp`/`*.cc`/`*.hpp`/`*.c`/`*.h` files. Source files alone (a C extension in a Python package, vendored code) don't add a C/C++ job, because there is nothing to build them with.
 - **Version & build tools:** Detects `CMAKE_CXX_STANDARD` (`c++17`, `c++20`, etc.) from `CMakeLists.txt`, `Conan`, `vcpkg`, `CMake` (exporting `compile_commands.json`), or `Make`.
-- **Linters & tests:** `.clang-tidy` → `clang-tidy -p build` (installed via `apt` and sequenced after build so `compile_commands.json` exists), and `ctest --test-dir build --output-on-failure`.
+- **Linters & tests:** `.clang-tidy` with a `CMakeLists.txt` → `run-clang-tidy -p build`, which lints every file in `compile_commands.json` (installed via `apt`, run after the build, and the CMake configure step gets `-DCMAKE_EXPORT_COMPILE_COMMANDS=ON` if it lacks it). Without CMake there is no compilation database, so clang-tidy is skipped. Tests run with `ctest --test-dir build --output-on-failure`.
 
 ## 6. Docker & Compose (`DockerDetector`)
 

@@ -455,9 +455,9 @@ def test_go_linter_action_integration():
 
     doc = YAML(typ="safe").load(ci_yaml)
     steps = doc["jobs"]["test"]["steps"]
-    lint_steps = [s for s in steps if s.get("uses") == "golangci/golangci-lint-action@v4"]
+    lint_steps = [s for s in steps if s.get("uses") == "golangci/golangci-lint-action@v9"]
     assert len(lint_steps) == 1
-    assert lint_steps[0]["with"] == {"version": "v1.57"}
+    assert lint_steps[0]["with"] == {"version": "latest"}
     assert not any("golangci-lint run" in str(s.get("run", "")) for s in steps)
 
     # Without lint_cmd, golangci-lint-action must not be injected
@@ -629,7 +629,7 @@ def test_action_pinning_and_optional_sha_pinning():
     assert is_valid, f"Validation failed: {errors}"
 
     assert re.search(rf"uses: actions/checkout@{checkout_sha}\s+# v7", ci_yaml)
-    assert re.search(rf"uses: golangci/golangci-lint-action@{lint_sha}\s+# v4", ci_yaml)
+    assert re.search(rf"uses: golangci/golangci-lint-action@{lint_sha}\s+# v9", ci_yaml)
     assert "actions/setup-go@v7" in ci_yaml
 
     doc = YAML(typ="safe").load(ci_yaml)

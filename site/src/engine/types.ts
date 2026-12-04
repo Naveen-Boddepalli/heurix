@@ -18,6 +18,8 @@ export interface LanguageContext {
   working_dir: string;
   framework: string | null;
   confidence: number;
+  /** Lockfile `actions/setup-node` keys its cache on; no lockfile means no cache. */
+  cache_dependency_path?: string | null;
 }
 
 export interface ContainerContext {

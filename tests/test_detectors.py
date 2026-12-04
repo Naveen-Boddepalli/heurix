@@ -280,7 +280,7 @@ def test_cpp_detector_clang_tidy_guarded(tmp_path: Path):
     indexer2 = RepoIndexer(tmp_path)
     context2 = ProjectContext(repo_name="demo", repo_root=str(tmp_path))
     detector.analyze(indexer2, context2)
-    assert context2.languages[0].lint_cmd == "clang-tidy -p build"
+    assert context2.languages[0].lint_cmd == "run-clang-tidy -p build"
 
 
 def test_cloud_detector_vercel(tmp_path: Path):
@@ -1046,7 +1046,8 @@ def test_go_work_workspace_modules(tmp_path: Path):
     assert gw.install_cmd == "go mod download"
     assert gw.build_cmd == "go build -v ./..."
     assert gw.test_cmd == "go test -v -race -cover ./..."
-    assert gw.lint_cmd == "golangci-lint run"
+    # No golangci-lint config anywhere in the repo, so no lint step.
+    assert gw.lint_cmd is None
 
     bill = pkg_by_path["services/billing"]
     assert bill.runtime_version == "1.22"
@@ -1109,7 +1110,7 @@ def test_cpp_subpackage_polyglot_detection(tmp_path: Path):
     assert eng.package_manager == "cmake"
     assert eng.runtime_version == "c++20"
     assert eng.version_source == "CMakeLists.txt"
-    assert eng.lint_cmd == "clang-tidy -p build"
+    assert eng.lint_cmd == "run-clang-tidy -p build"
     assert s_ctx.get_language("cpp").working_dir == "services/engine"
     assert s_ctx.get_language("cpp").is_workspace_root is None
 

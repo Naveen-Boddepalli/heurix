@@ -38,6 +38,17 @@ dev = [
 ]`,
       },
       {
+        path: 'tests/test_health.py',
+        enabled: true,
+        content: `from fastapi.testclient import TestClient
+
+from app.main import app
+
+
+def test_health():
+    assert TestClient(app).get("/health").status_code == 200`,
+      },
+      {
         path: 'Dockerfile',
         enabled: true,
         content: `FROM python:3.12-slim AS builder
@@ -364,6 +375,12 @@ dependencies = [
   "pytest>=8.3.0",
   "ruff>=0.6.0",
 ]`,
+      },
+      {
+        path: 'tests/test_pipeline.py',
+        enabled: true,
+        content: `def test_pipeline_runs():
+    assert True`,
       },
       {
         path: 'uv.lock',

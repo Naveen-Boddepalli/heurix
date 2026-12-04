@@ -30,6 +30,7 @@ def _generate(repo: Path) -> tuple[dict, str]:
 
 def _python(repo: Path) -> None:
     (repo / "requirements.txt").write_text("pytest\n", encoding="utf-8")
+    (repo / "test_app.py").write_text("def test_ok():\n    pass\n", encoding="utf-8")
 
 
 def _node(repo: Path) -> None:

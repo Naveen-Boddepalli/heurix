@@ -186,6 +186,7 @@ def test_unchanged_merge_reports_nothing():
 def test_generate_prints_replaced_values(tmp_path: Path):
     _write(tmp_path, "requirements.txt", "pytest\n")
     _write(tmp_path, "app.py", "x = 1\n")
+    _write(tmp_path, "test_app.py", "def test_ok():\n    pass\n")
     _generate(tmp_path, "--no-k8s")
     wf = tmp_path / ".github" / "workflows" / "ci.yml"
     wf.write_text(

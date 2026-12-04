@@ -564,6 +564,8 @@ def test_cli_phase3_policy_and_template_override(tmp_path: Path):
     # 2. End-to-end polyglot FastAPI + Docker + postgres/redis + Vercel repo with Phase 3 overrides & local template
     app_repo = tmp_path / "app_repo"
     app_repo.mkdir()
+    (app_repo / "tests").mkdir()
+    (app_repo / "tests" / "test_api.py").write_text("def test_ok():\n    pass\n", encoding="utf-8")
     (app_repo / "pyproject.toml").write_text(
         """[project]
 name = "fastapi-svc"
@@ -1057,6 +1059,7 @@ def test_cli_partial_validation_optional_k8s_and_strict(tmp_path: Path, monkeypa
     strict_repo = tmp_path / "strict_repo"
     strict_repo.mkdir()
     (strict_repo / ".python-version").write_text("3.12\n", encoding="utf-8")
+    (strict_repo / "requirements.txt").write_text("pytest\n", encoding="utf-8")
     monkeypatch.setattr(
         "heurix.cli.synthesize_all",
         lambda context, include_k8s=True, include_dependabot=True: {
@@ -1074,6 +1077,7 @@ def test_cli_partial_validation_optional_k8s_and_strict(tmp_path: Path, monkeypa
     crit_repo = tmp_path / "crit_repo"
     crit_repo.mkdir()
     (crit_repo / ".python-version").write_text("3.12\n", encoding="utf-8")
+    (crit_repo / "requirements.txt").write_text("pytest\n", encoding="utf-8")
     monkeypatch.setattr(
         "heurix.cli.synthesize_all",
         lambda context, include_k8s=True, include_dependabot=True: {

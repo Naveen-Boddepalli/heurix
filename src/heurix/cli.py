@@ -178,7 +178,7 @@ def _run_generate(
     if not context.languages and not context.containers and not allow_empty:
         console.print(
             Panel.fit(
-                "[yellow]No code, language manifests, or Dockerfiles detected in repository.[/yellow]\n"
+                "[yellow]No language manifests, test files or Dockerfiles detected in repository.[/yellow]\n"
                 "[dim]Refusing to generate empty workflows in a directory with no code. Pass --allow-empty to override.[/dim]",
                 title="Empty Repository",
                 border_style="yellow",

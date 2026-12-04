@@ -5,6 +5,7 @@ Python Language and Ecosystem Detector.
 from __future__ import annotations
 
 import configparser
+import posixpath
 import re
 import sys
 from collections.abc import Sequence
@@ -229,12 +230,271 @@ def _extract_tox_versions(content: str) -> list[str]:
     return [versions[k] for k in sorted(versions)]
 
 
+# Dependency groups and extras installed for CI on top of the defaults: the ones that usually
+# hold the test runner and linters. Installing every group pulls in docs toolchains and, in
+# repositories that keep one group per Django or Python version, groups that can't coexist.
+_CI_GROUP_NAMES = ("dev", "test", "tests", "testing", "lint", "linting")
+# Extra requirement files with test and lint tools, installed after requirements.txt.
+_DEV_REQUIREMENTS_FILES = (
+    "requirements-dev.txt",
+    "requirements_dev.txt",
+    "dev-requirements.txt",
+    "requirements-test.txt",
+    "requirements_test.txt",
+    "test-requirements.txt",
+    "requirements/dev.txt",
+    "requirements/development.txt",
+    "requirements/test.txt",
+    "requirements/tests.txt",
+    "requirements/testing.txt",
+)
+_REQ_NAME_RE = re.compile(r"^\s*([A-Za-z0-9](?:[A-Za-z0-9._-]*[A-Za-z0-9])?)\s*(?:\[([^\]]*)\])?")
+_REQ_INCLUDE_RE = re.compile(r"^(?:-r|--requirement)(?:\s*=\s*|\s*)(\S+)$")
+_EGG_RE = re.compile(r"#egg=([A-Za-z0-9._-]+)")
+# pytest collects these by default; unittest and Django's runner collect `test*.py`.
+_PYTEST_FILE_RE = re.compile(r"^(?:test_.*|.*_test)\.py$")
+_UNITTEST_FILE_RE = re.compile(r"^test.*\.py$")
+_PYTEST_COLLECTION_RE = re.compile(r"python_files|--doctest-modules|--doctest-glob")
+
+
+def _normalize_name(name: str) -> str:
+    return re.sub(r"[-_.]+", "-", name).lower()
+
+
+def _parse_requirement(spec: str) -> tuple[str, list[str]] | None:
+    """(normalized name, extras) of a PEP 508 requirement, or None for paths and URLs."""
+    spec = spec.strip()
+    if spec.startswith((".", "/")) or re.match(r"^[A-Za-z][A-Za-z0-9+.-]*://", spec):
+        egg = _EGG_RE.search(spec)
+        return (_normalize_name(egg.group(1)), []) if egg else None
+    match = _REQ_NAME_RE.match(spec)
+    if not match:
+        return None
+    extras = [e.strip() for e in (match.group(2) or "").split(",") if e.strip()]
+    return _normalize_name(match.group(1)), extras
+
+
+def _parse_requirements_file(content: str) -> tuple[list[str], list[str]]:
+    """Requirement specs and `-r` includes of a requirements file. Constraints (`-c`) install nothing."""
+    specs: list[str] = []
+    includes: list[str] = []
+    for raw in content.replace("\\\n", " ").splitlines():
+        line = re.sub(r"(?:^|\s)#.*$", "", raw).strip()
+        if not line:
+            continue
+        include = _REQ_INCLUDE_RE.match(line)
+        if include:
+            includes.append(include.group(1))
+        elif not line.startswith("-"):
+            specs.append(line)
+    return specs, includes
+
+
+def _requirements_closure(indexer: RepoIndexer, paths: Sequence[str]) -> list[str]:
+    """The requirement files pip reads for `paths`, following `-r` includes relative to each file."""
+    seen: list[str] = []
+
+    def visit(path: str) -> None:
+        if path in seen or not indexer.has_file(path):
+            return
+        seen.append(path)
+        _, includes = _parse_requirements_file(indexer.read_text(path) or "")
+        for inc in includes:
+            if "://" not in inc:
+                visit(posixpath.normpath(posixpath.join(posixpath.dirname(path), inc)))
+
+    for path in paths:
+        visit(path)
+    return seen
+
+
+def _group_specs(groups: dict[str, Any], name: str, seen: set[str] | None = None) -> list[str]:
+    """Requirement specs of a PEP 735 dependency group, following `include-group`."""
+    seen = set() if seen is None else seen
+    if name in seen:
+        return []
+    seen.add(name)
+    specs: list[str] = []
+    entries = groups.get(name)
+    for entry in entries if isinstance(entries, list) else []:
+        if isinstance(entry, str):
+            specs.append(entry)
+        elif isinstance(entry, dict) and isinstance(entry.get("include-group"), str):
+            specs.extend(_group_specs(groups, entry["include-group"], seen))
+    return specs
+
+
+def _installed_names(specs: Sequence[str], project_name: str, extras: dict[str, Any]) -> set[str]:
+    """Distribution names the specs install, expanding a project's references to its own extras."""
+    names: set[str] = set()
+    pending = list(specs)
+    seen_extras: set[str] = set()
+    while pending:
+        parsed = _parse_requirement(pending.pop())
+        if parsed is None:
+            continue
+        name, wanted = parsed
+        if project_name and name == project_name:
+            for extra in wanted:
+                deps = extras.get(extra)
+                if extra not in seen_extras and isinstance(deps, list):
+                    seen_extras.add(extra)
+                    pending.extend(d for d in deps if isinstance(d, str))
+            continue
+        names.add(name)
+    return names
+
+
+def _string_list(value: Any) -> list[str]:
+    return [v for v in value if isinstance(v, str)] if isinstance(value, list) else []
+
+
+def _has_pytest(names: set[str]) -> bool:
+    return any(n == "pytest" or n.startswith("pytest-") for n in names)
+
+
+def _pytest_group(groups: dict[str, Any], skip: set[str]) -> str | None:
+    """The first dependency group that installs pytest, for test dependencies kept outside the usual names."""
+    for name in groups:
+        if name not in skip and _has_pytest(_installed_names(_group_specs(groups, name), "", {})):
+            return name
+    return None
+
+
+def _uv_sync(
+    frozen: bool,
+    tool_uv: dict[str, Any],
+    project_name: str,
+    project_deps: list[str],
+    opt_deps: dict[str, Any],
+    dep_groups: dict[str, Any],
+) -> tuple[str, set[str]]:
+    """
+    `uv sync` with the default groups plus the test and lint groups, and the names it installs.
+
+    uv installs the `dev` group (or `[tool.uv] default-groups`) by default. Groups or extras named
+    in `[tool.uv] conflicts` can't be installed together, so they are left out.
+    """
+    conflict_groups: set[str] = set()
+    conflict_extras: set[str] = set()
+    raw_conflicts = tool_uv.get("conflicts")
+    for conflict_set in raw_conflicts if isinstance(raw_conflicts, list) else []:
+        for item in conflict_set if isinstance(conflict_set, list) else []:
+            if isinstance(item, dict):
+                if isinstance(item.get("group"), str):
+                    conflict_groups.add(item["group"])
+                if isinstance(item.get("extra"), str):
+                    conflict_extras.add(item["extra"])
+
+    groups = dict(dep_groups)
+    legacy_dev = _string_list(tool_uv.get("dev-dependencies"))
+    if legacy_dev:
+        current = groups.get("dev")
+        groups["dev"] = [*(current if isinstance(current, list) else []), *legacy_dev]
+
+    flags: list[str] = []
+    default_groups = tool_uv.get("default-groups", ["dev"])
+    if default_groups == "all":
+        installed_groups = list(groups)
+    else:
+        defaults = _string_list(default_groups)
+        installed_groups = [g for g in defaults if g in groups]
+        for group in _CI_GROUP_NAMES:
+            if group in groups and group not in defaults and group not in conflict_groups:
+                flags.append(f"--group {group}")
+                installed_groups.append(group)
+
+    installed_extras = list(opt_deps)
+    if opt_deps:
+        if conflict_extras & set(opt_deps):
+            installed_extras = [e for e in opt_deps if e not in conflict_extras]
+            flags = [f"--extra {e}" for e in installed_extras] + flags
+        else:
+            flags.insert(0, "--all-extras")
+
+    specs = list(project_deps)
+    specs += [d for extra in installed_extras for d in _string_list(opt_deps.get(extra))]
+    specs += [s for group in installed_groups for s in _group_specs(groups, group)]
+    names = _installed_names(specs, project_name, opt_deps)
+    if not _has_pytest(names):
+        test_group = _pytest_group(groups, set(installed_groups) | conflict_groups)
+        if test_group:
+            flags.append(f"--group {test_group}")
+            names |= _installed_names(_group_specs(groups, test_group), project_name, opt_deps)
+    cmd = " ".join(["uv sync", *(["--frozen"] if frozen else []), *flags])
+    return cmd, names
+
+
+def _poetry_names(
+    tool_sec: dict[str, Any], project_name: str, project_deps: list[str], opt_deps: dict[str, Any]
+) -> set[str]:
+    """Names `poetry install` installs: main dependencies and every group not marked optional."""
+    names = _installed_names(project_deps, project_name, opt_deps)
+    raw_poetry = tool_sec.get("poetry")
+    poetry: dict[str, Any] = raw_poetry if isinstance(raw_poetry, dict) else {}
+    tables: list[Any] = [poetry.get("dependencies"), poetry.get("dev-dependencies")]
+    raw_groups = poetry.get("group")
+    for group in raw_groups.values() if isinstance(raw_groups, dict) else []:
+        if isinstance(group, dict) and not group.get("optional"):
+            tables.append(group.get("dependencies"))
+    for table in tables:
+        if isinstance(table, dict):
+            names |= {_normalize_name(k) for k in table if k.lower() != "python"}
+    return names
+
+
+def _pipfile_names(content: str) -> set[str]:
+    try:
+        data = tomllib.loads(content) if content else {}
+    except ValueError:
+        return set()
+    names: set[str] = set()
+    for section in ("packages", "dev-packages"):
+        table = data.get(section)
+        if isinstance(table, dict):
+            names |= {_normalize_name(k) for k in table}
+    return names
+
+
+def _python_test_files(indexer: RepoIndexer, base_dir: str, other_packages: Sequence[str]) -> list[str]:
+    """Python test files (`test*.py`, `*_test.py`) in `base_dir`, leaving out other packages' directories."""
+    prefix = "" if base_dir == "." else f"{base_dir}/"
+    skip = [d for d in other_packages if d != base_dir and (not prefix or d.startswith(prefix))]
+    found: list[str] = []
+    for path in indexer.files:
+        if not path.endswith(".py") or not path.startswith(prefix):
+            continue
+        if any(path.startswith(f"{d}/") for d in skip):
+            continue
+        parts = path[len(prefix) :].split("/")
+        if any(part.startswith(".") for part in parts[:-1]):
+            continue
+        if _PYTEST_FILE_RE.match(parts[-1]) or _UNITTEST_FILE_RE.match(parts[-1]):
+            found.append(path)
+    return found
+
+
+def _unittest_discoverable(indexer: RepoIndexer, base_dir: str, path: str) -> bool:
+    """unittest discovery only descends into packages: every directory below `base_dir` needs `__init__.py`."""
+    prefix = "" if base_dir == "." else f"{base_dir}/"
+    dirs = path[len(prefix) :].split("/")[:-1]
+    return all(indexer.has_file(f"{prefix}{'/'.join(dirs[: i + 1])}/__init__.py") for i in range(len(dirs)))
+
+
 def _has_root_python(indexer: RepoIndexer, py_sub_dirs: Sequence[str]) -> bool:
+    """
+    A root Python job needs a manifest, or test files to run. Scripts alone (build helpers, seed
+    data, doc tools) have nothing to install or test.
+    """
     if any(indexer.has_file(f) for f in _ROOT_PACKAGE_MANIFESTS):
         return True
-    if not py_sub_dirs:
-        return any(indexer.has_file(f) for f in _ROOT_INDICATORS) or bool(indexer.find_files("*.py"))
+    return any(
+        _PYTEST_FILE_RE.match(posixpath.basename(f)) or _unittest_discoverable(indexer, ".", f)
+        for f in _python_test_files(indexer, ".", py_sub_dirs)
+    )
 
+
+def _has_root_scripts(indexer: RepoIndexer, py_sub_dirs: Sequence[str]) -> bool:
     for py_file in indexer.find_files("*.py"):
         if any(py_file == d or py_file.startswith(f"{d}/") for d in py_sub_dirs):
             continue
@@ -279,6 +539,7 @@ class PythonDetector(BaseDetector):
         is_workspace_root: bool | None = None,
         root_version: tuple[str, str] | None = None,
         root_lockfile: tuple[str, str, str] | None = None,
+        other_packages: Sequence[str] = (),
     ) -> LanguageContext:
         pkg_path = None if base_dir == "." else base_dir
         pyproject_path = _join(base_dir, "pyproject.toml")
@@ -314,6 +575,11 @@ class PythonDetector(BaseDetector):
             if match:
                 runtime_version = match.group(1)
                 version_source = ".tool-versions"
+        elif runtime_txt_match := re.search(
+            r"python-(\d+\.\d+)", indexer.read_text(_join(base_dir, "runtime.txt")) or ""
+        ):
+            runtime_version = runtime_txt_match.group(1)
+            version_source = "runtime.txt"
         elif pyproject_data:
             req_python = (
                 pyproject_data.get("project", {}).get("requires-python")
@@ -357,109 +623,128 @@ class PythonDetector(BaseDetector):
         if matrix_versions:
             context.add_explain(f"Detected Python matrix versions{scope_label}: {matrix_versions}")
 
-        # 2. Package Manager, Lockfile, and cache_dependency_path
+        # 2. Package Manager, install command, and the packages that install puts in the environment
+        raw_tool = pyproject_data.get("tool")
+        tool_sec: dict[str, Any] = raw_tool if isinstance(raw_tool, dict) else {}
+        raw_uv = tool_sec.get("uv")
+        tool_uv: dict[str, Any] | None = raw_uv if isinstance(raw_uv, dict) else None
+        raw_project = pyproject_data.get("project")
+        project_sec: dict[str, Any] = raw_project if isinstance(raw_project, dict) else {}
+        project_name = _normalize_name(str(project_sec["name"])) if isinstance(project_sec.get("name"), str) else ""
+        project_deps = _string_list(project_sec.get("dependencies"))
+        raw_opt = project_sec.get("optional-dependencies")
+        opt_deps: dict[str, Any] = raw_opt if isinstance(raw_opt, dict) else {}
+        raw_groups = pyproject_data.get("dependency-groups")
+        dep_groups: dict[str, Any] = raw_groups if isinstance(raw_groups, dict) else {}
+
         package_manager = "pip"
         install_cmd = ""
         cache_dependency_path: str | None = None
+        installed: set[str] = set()
+        # pip-based installs can take `pytest` as an extra package when the tests need it.
+        pip_install = False
+        requirement_files: list[str] = []
 
         uv_lock = _join(base_dir, "uv.lock")
         poetry_lock = _join(base_dir, "poetry.lock")
         pipfile_lock = _join(base_dir, "Pipfile.lock")
         pipfile = _join(base_dir, "Pipfile")
         req_txt = _join(base_dir, "requirements.txt")
-        req_dev_txt = _join(base_dir, "requirements-dev.txt")
+        setup_py = _join(base_dir, "setup.py")
 
-        has_uv_tool = False
-        has_dep_groups = False
-        opt_deps: dict[str, Any] = {}
-        if pyproject_data:
-            tool = pyproject_data.get("tool")
-            if isinstance(tool, dict) and "uv" in tool:
-                has_uv_tool = True
-            if "dependency-groups" in pyproject_data:
-                has_uv_tool = True
-                has_dep_groups = True
-            project_sec = pyproject_data.get("project")
-            if isinstance(project_sec, dict):
-                raw_opt = project_sec.get("optional-dependencies")
-                if isinstance(raw_opt, dict):
-                    opt_deps = raw_opt
-
-        sync_flags = []
-        if opt_deps:
-            sync_flags.append("--all-extras")
-        if has_dep_groups:
-            sync_flags.append("--all-groups")
-        extra_args = f" {' '.join(sync_flags)}" if sync_flags else ""
-
-        if indexer.has_file(uv_lock):
+        if indexer.has_file(uv_lock) or tool_uv is not None:
             package_manager = "uv"
-            install_cmd = f"uv sync --frozen{extra_args}"
-            cache_dependency_path = uv_lock
-            context.add_explain(f"Detected Package Manager: uv (via {uv_lock})")
-        elif has_uv_tool:
-            package_manager = "uv"
-            install_cmd = f"uv sync{extra_args}"
-            cache_dependency_path = pyproject_path
-            context.add_explain(f"Detected Package Manager: uv (via {pyproject_path} [tool.uv])")
+            install_cmd, installed = _uv_sync(
+                indexer.has_file(uv_lock), tool_uv or {}, project_name, project_deps, opt_deps, dep_groups
+            )
+            cache_dependency_path = uv_lock if indexer.has_file(uv_lock) else pyproject_path
+            via = uv_lock if indexer.has_file(uv_lock) else f"{pyproject_path} [tool.uv]"
+            context.add_explain(f"Detected Package Manager: uv (via {via})")
         elif indexer.has_file(poetry_lock):
             package_manager = "poetry"
             install_cmd = "poetry install --no-interaction"
             cache_dependency_path = poetry_lock
+            installed = _poetry_names(tool_sec, project_name, project_deps, opt_deps)
             context.add_explain(f"Detected Package Manager: poetry (via {poetry_lock})")
         elif indexer.has_file(pipfile_lock) or indexer.has_file(pipfile):
             package_manager = "pipenv"
             install_cmd = "pipenv install --deploy"
             cache_dependency_path = pipfile_lock if indexer.has_file(pipfile_lock) else pipfile
+            installed = _pipfile_names(indexer.read_text(pipfile) or "")
             context.add_explain(f"Detected Package Manager: pipenv (via {pipfile})")
         elif indexer.has_file(req_txt):
-            package_manager = "pip"
-            install_cmd = "pip install -r requirements.txt"
-            if indexer.has_file(req_dev_txt):
-                install_cmd += " -r requirements-dev.txt"
+            pip_install = True
+            rel_files = ["requirements.txt"]
+            requirement_files = _requirements_closure(indexer, [req_txt])
+            for candidate in _DEV_REQUIREMENTS_FILES:
+                path = _join(base_dir, candidate)
+                if indexer.has_file(path) and path not in requirement_files:
+                    rel_files.append(candidate)
+                    requirement_files = _requirements_closure(indexer, [_join(base_dir, f) for f in rel_files])
+            install_cmd = "pip install " + " ".join(f"-r {f}" for f in rel_files)
             cache_dependency_path = req_txt
-            context.add_explain(f"Detected Package Manager: pip (via {req_txt})")
+            for path in requirement_files:
+                specs, _ = _parse_requirements_file(indexer.read_text(path) or "")
+                installed |= _installed_names(specs, "", {})
+            context.add_explain(f"Detected Package Manager: pip (via {', '.join(requirement_files)})")
         elif base_dir != "." and root_lockfile is not None:
             package_manager, install_cmd, cache_dependency_path = root_lockfile
+            if package_manager == "uv":
+                install_cmd, installed = _uv_sync(True, {}, project_name, project_deps, opt_deps, dep_groups)
+            elif package_manager == "poetry":
+                installed = _poetry_names(tool_sec, project_name, project_deps, opt_deps)
+            else:
+                installed = _pipfile_names(indexer.read_text("Pipfile") or "")
             context.add_explain(
                 f"Inherited workspace Package Manager{scope_label}: {package_manager} (via {cache_dependency_path})"
             )
         elif indexer.has_file(pyproject_path):
-            package_manager = "pip"
+            pip_install = True
+            installable = bool(project_sec) or indexer.has_file(setup_py)
+            extra = None
+            if installable and opt_deps:
+                extra = "dev" if "dev" in opt_deps else "test" if "test" in opt_deps else next(iter(opt_deps))
+            groups = [g for g in _CI_GROUP_NAMES if g in dep_groups]
+            if not _has_pytest(_installed_names([s for g in groups for s in _group_specs(dep_groups, g)], "", {})):
+                test_group = _pytest_group(dep_groups, set(groups))
+                if test_group:
+                    groups.append(test_group)
+            parts = ["pip install"]
+            if installable:
+                parts.append(f"-e '.[{extra}]'" if extra else "-e .")
+            parts.extend(f"--group {g}" for g in groups)
+            if len(parts) > 1:
+                install_cmd = " ".join(parts)
+                if groups:
+                    # `pip install --group` (PEP 735) needs pip 25.1 or newer.
+                    install_cmd = f"python -m pip install --upgrade pip && {install_cmd}"
+                cache_dependency_path = pyproject_path
+            specs = project_deps if installable else []
+            specs = specs + (_string_list(opt_deps.get(extra)) if extra else [])
+            specs = specs + [s for g in groups for s in _group_specs(dep_groups, g)]
+            installed = _installed_names(specs, project_name, opt_deps)
+            context.add_explain(f"Detected Package Manager: pip (via {pyproject_path}, cmd: {install_cmd or 'none'})")
+        elif indexer.has_file(setup_py):
+            pip_install = True
             install_cmd = "pip install -e ."
-            opt_deps = (
-                pyproject_data.get("project", {}).get("optional-dependencies", {})
-                if isinstance(pyproject_data.get("project"), dict)
-                else {}
-            )
-            if isinstance(opt_deps, dict):
-                if "dev" in opt_deps:
-                    install_cmd = "pip install -e '.[dev]'"
-                elif "test" in opt_deps:
-                    install_cmd = "pip install -e '.[test]'"
-                elif opt_deps:
-                    first_opt = next(iter(opt_deps.keys()))
-                    install_cmd = f"pip install -e '.[{first_opt}]'"
-            context.add_explain(f"Detected Package Manager: pip (via {pyproject_path}, cmd: {install_cmd})")
+            cache_dependency_path = setup_py
+            context.add_explain(f"Detected Package Manager: pip (via {setup_py}, cmd: {install_cmd})")
 
         # 3. Framework & Dependency Scanning
         framework: str | None = None
         deps_text = ""
-        for fn in ["pyproject.toml", "requirements.txt", "requirements-dev.txt", "Pipfile", "setup.py"]:
-            c = indexer.read_text(_join(base_dir, fn))
+        dep_files = [_join(base_dir, fn) for fn in ["pyproject.toml", "requirements.txt", "Pipfile", "setup.py"]]
+        dep_files += [f for f in requirement_files if f not in dep_files]
+        for path in dep_files:
+            c = indexer.read_text(path)
             if c:
                 deps_text += "\n" + c
 
         deps_lower = deps_text.lower()
-        tests_prefix = "tests/" if base_dir == "." else f"{base_dir}/tests/"
-        has_tests_dir = indexer.has_file(_join(base_dir, "tests")) or any(
-            f.startswith(tests_prefix) for f in indexer.files
-        )
 
         if not install_cmd:
+            pip_install = True
             install_cmd = "python -m pip install --upgrade pip"
-            if "pytest" in deps_lower or has_tests_dir:
-                install_cmd += " pytest"
             context.add_explain(f"No lockfile or manifest found{scope_label}; using minimal pip setup")
 
         # Prefix commands for isolated lockfile managers
@@ -482,59 +767,110 @@ class PythonDetector(BaseDetector):
             context.add_explain(f"Detected Framework{scope_label}: {framework}")
 
         # 4. Test Runner, E2E Runner & Linter
+        # A test step that collects nothing fails the job: pytest and, since Python 3.12, unittest
+        # exit with status 5 when they find no tests.
+        test_files = _python_test_files(indexer, base_dir, other_packages)
+        pytest_style = any(_PYTEST_FILE_RE.match(posixpath.basename(f)) for f in test_files)
+        setup_cfg_text = indexer.read_text(_join(base_dir, "setup.cfg")) or ""
+        tox_text = indexer.read_text(_join(base_dir, "tox.ini")) or ""
+        pytest_config = "\n".join(
+            [
+                indexer.read_text(_join(base_dir, "pytest.ini")) or "",
+                pyproject_content if "[tool.pytest" in pyproject_content else "",
+                setup_cfg_text if "[tool:pytest]" in setup_cfg_text else "",
+                tox_text if "[pytest]" in tox_text else "",
+            ]
+        )
+        pytest_installed = _has_pytest(installed)
+
         # `python -m pytest` puts the working directory on sys.path, so flat-layout
         # projects (app.py next to tests/) import cleanly; bare `pytest` does not.
-        test_cmd = "python -m pytest"
+        test_cmd: str | None = None
         unit_test_runner: str | None = None
         if (
-            "pytest" in deps_lower
-            or indexer.has_file(_join(base_dir, "pytest.ini"))
-            or has_tests_dir
-            or "[tool.pytest" in deps_text
+            test_files
+            and "django" in deps_lower
+            and indexer.has_file(_join(base_dir, "manage.py"))
+            and "pytest-django" not in installed
         ):
+            test_cmd = "python manage.py test"
+            context.add_explain(f"Detected Test Runner{scope_label}: django manage.py test")
+        elif pytest_style or (test_files and _PYTEST_COLLECTION_RE.search(pytest_config)):
             test_cmd = "python -m pytest"
             unit_test_runner = "pytest"
             context.add_explain(f"Detected Test Runner{scope_label}: pytest")
-        elif "django" in deps_lower and indexer.has_file(_join(base_dir, "manage.py")):
-            test_cmd = "python manage.py test"
-            context.add_explain(f"Detected Test Runner{scope_label}: django manage.py test")
-        else:
+            if not pytest_installed:
+                if pip_install:
+                    install_cmd += " pytest"
+                    context.add_explain(f"pytest isn't in the installed dependencies{scope_label}; installing it")
+                elif package_manager == "uv":
+                    test_cmd = "uv run --with pytest python -m pytest"
+                    context.add_explain(
+                        f"pytest isn't in the installed dependencies{scope_label}; running it with 'uv run --with pytest'"
+                    )
+        elif any(
+            _UNITTEST_FILE_RE.match(posixpath.basename(f)) and _unittest_discoverable(indexer, base_dir, f)
+            for f in test_files
+        ):
             test_cmd = "python -m unittest discover"
+            context.add_explain(f"Detected Test Runner{scope_label}: unittest")
+        else:
+            context.add_explain(
+                f"No Python tests for pytest or unittest to collect{scope_label} (test_*.py, *_test.py, or "
+                "test*.py inside a package); skipping the test step"
+            )
 
-        tests_e2e_prefix = "tests/e2e/" if base_dir == "." else f"{base_dir}/tests/e2e/"
-        e2e_dir_prefix = "e2e/" if base_dir == "." else f"{base_dir}/e2e/"
-        has_tests_e2e = indexer.has_file(_join(base_dir, "tests/e2e")) or any(
-            f.startswith(tests_e2e_prefix) for f in indexer.files
-        )
-        has_e2e_dir = indexer.has_file(_join(base_dir, "e2e")) or any(
-            f.startswith(e2e_dir_prefix) for f in indexer.files
-        )
+        def _has_py_under(sub: str) -> bool:
+            prefix = f"{_join(base_dir, sub)}/"
+            return any(f.startswith(prefix) and f.endswith(".py") for f in indexer.files)
+
+        has_tests_e2e = _has_py_under("tests/e2e")
+        has_e2e_dir = _has_py_under("e2e")
         e2e_test_runner: str | None = None
         e2e_cmd: str | None = None
-        if (
-            "playwright" in deps_lower
-            or indexer.has_file(_join(base_dir, "playwright.config.py"))
-            or has_tests_e2e
-            or has_e2e_dir
+        if has_tests_e2e:
+            e2e_cmd = f"{cmd_prefix}python -m pytest tests/e2e"
+        elif has_e2e_dir:
+            e2e_cmd = f"{cmd_prefix}python -m pytest e2e"
+        elif ("playwright" in deps_lower or indexer.has_file(_join(base_dir, "playwright.config.py"))) and any(
+            "e2e" in f for f in test_files
         ):
+            e2e_cmd = f"{cmd_prefix}python -m pytest -k e2e"
+        if e2e_cmd:
             e2e_test_runner = "playwright"
-            if has_tests_e2e:
-                e2e_cmd = f"{cmd_prefix}python -m pytest tests/e2e"
-            elif has_e2e_dir:
-                e2e_cmd = f"{cmd_prefix}python -m pytest e2e"
-            else:
-                e2e_cmd = f"{cmd_prefix}python -m pytest -k e2e"
             context.add_explain(f"Detected E2E Test Runner{scope_label}: playwright ({e2e_cmd})")
 
+        # A linter runs only when the install puts it in the environment; tools that live only in
+        # pre-commit hooks or an uninstalled requirements file aren't there.
         lint_cmd = None
-        if "ruff" in deps_lower or "[tool.ruff" in deps_text or indexer.has_file(_join(base_dir, "ruff.toml")):
+        if "ruff" in installed:
             lint_cmd = "ruff check ."
             context.add_explain(f"Detected Linter{scope_label}: ruff")
-        elif "flake8" in deps_lower:
+        elif any(n == "flake8" or n.startswith("flake8-") for n in installed):
             lint_cmd = "flake8 ."
             context.add_explain(f"Detected Linter{scope_label}: flake8")
+        else:
+            configured = None
+            if (
+                "[tool.ruff" in pyproject_content
+                or indexer.has_file(_join(base_dir, "ruff.toml"))
+                or indexer.has_file(_join(base_dir, ".ruff.toml"))
+            ):
+                configured = "ruff"
+            elif (
+                indexer.has_file(_join(base_dir, ".flake8"))
+                or "[flake8]" in setup_cfg_text
+                or "[flake8]" in tox_text
+                or "[tool.flake8]" in pyproject_content
+            ):
+                configured = "flake8"
+            if configured:
+                context.add_explain(
+                    f"Skipping {configured}{scope_label}: it is configured but isn't in the dependencies the job "
+                    f"installs (add it to the dev dependencies to lint in CI)"
+                )
 
-        if test_cmd:
+        if test_cmd and not test_cmd.startswith("uv run --with"):
             test_cmd = f"{cmd_prefix}{test_cmd}"
         if lint_cmd:
             lint_cmd = f"{cmd_prefix}{lint_cmd}"
@@ -682,6 +1018,7 @@ class PythonDetector(BaseDetector):
                 add_language_ctx=True,
                 add_monorepo_pkg=False,
                 is_workspace_root=False,
+                other_packages=py_sub_dirs,
             )
             if root_version is None:
                 root_version = (root_ctx.runtime_version, root_ctx.version_source)
@@ -694,8 +1031,14 @@ class PythonDetector(BaseDetector):
                     add_monorepo_pkg=True,
                     root_version=root_version,
                     root_lockfile=root_lockfile,
+                    other_packages=py_sub_dirs,
                 )
         else:
+            if _has_root_scripts(indexer, py_sub_dirs):
+                context.add_explain(
+                    "Found Python files but no pyproject.toml, requirements.txt, setup.py, Pipfile or test files "
+                    "at the repository root; skipping the root Python job"
+                )
             for idx, sub_dir in enumerate(py_sub_dirs):
                 self._analyze_python_dir(
                     indexer,
@@ -706,4 +1049,5 @@ class PythonDetector(BaseDetector):
                     is_workspace_root=None,
                     root_version=root_version,
                     root_lockfile=root_lockfile,
+                    other_packages=py_sub_dirs,
                 )

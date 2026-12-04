@@ -32,6 +32,8 @@ dependencies = [
 """,
         encoding="utf-8",
     )
+    (tmp_path / "tests").mkdir()
+    (tmp_path / "tests" / "test_api.py").write_text("def test_ok():\n    pass\n", encoding="utf-8")
 
     indexer = RepoIndexer(tmp_path)
     context = ProjectContext(repo_name="demo", repo_root=str(tmp_path))
@@ -235,6 +237,7 @@ ruff = "^0.1.0"
 """,
         encoding="utf-8",
     )
+    (tmp_path / "test_app.py").write_text("def test_ok():\n    pass\n", encoding="utf-8")
 
     indexer = RepoIndexer(tmp_path)
     context = ProjectContext(repo_name="demo", repo_root=str(tmp_path))
@@ -253,16 +256,27 @@ ruff = "^0.1.0"
 
 
 def test_python_detector_bare_py_repo(tmp_path: Path):
+    """A script with no manifest and no tests has nothing to install or test, so there is no job."""
     (tmp_path / "script.py").write_text("print('hello')\n", encoding="utf-8")
     indexer = RepoIndexer(tmp_path)
     detector = PythonDetector()
     assert detector.detect(indexer)
     context = ProjectContext(repo_name="bare", repo_root=str(tmp_path))
     detector.analyze(indexer, context)
+    assert context.languages == []
+    assert any("skipping the root Python job" in line for line in context.explain_log)
+
+
+def test_python_detector_bare_py_repo_with_tests(tmp_path: Path):
+    (tmp_path / "app.py").write_text("def add(a, b):\n    return a + b\n", encoding="utf-8")
+    (tmp_path / "test_app.py").write_text("from app import add\n\ndef test_add():\n    assert add(1, 2) == 3\n")
+    indexer = RepoIndexer(tmp_path)
+    context = ProjectContext(repo_name="bare", repo_root=str(tmp_path))
+    PythonDetector().analyze(indexer, context)
     assert len(context.languages) == 1
     py = context.languages[0]
-    assert py.install_cmd == "python -m pip install --upgrade pip"
-    assert "requirements.txt" not in py.install_cmd
+    assert py.install_cmd == "python -m pip install --upgrade pip pytest"
+    assert py.test_cmd == "python -m pytest"
 
 
 def test_cpp_detector_clang_tidy_guarded(tmp_path: Path):
@@ -767,6 +781,8 @@ dependencies = ["fastapi", "psycopg2-binary", "pytest", "ruff", "fakeredis"]
 """,
         encoding="utf-8",
     )
+    (mono / "services" / "api" / "tests").mkdir()
+    (mono / "services" / "api" / "tests" / "test_api.py").write_text("def test_ok(): pass\n", encoding="utf-8")
     (mono / "services" / "worker" / "requirements.txt").write_text("celery\npytest\n", encoding="utf-8")
     (mono / "services" / "worker" / "worker.py").write_text("print('ok')\n", encoding="utf-8")
 
@@ -1414,6 +1430,8 @@ dependencies = ["fastapi", "pytest"]
     py_cfg.mkdir()
     (py_cfg / "requirements.txt").write_text("pytest\n", encoding="utf-8")
     (py_cfg / "playwright.config.py").write_text("# playwright\n", encoding="utf-8")
+    (py_cfg / "tests").mkdir()
+    (py_cfg / "tests" / "test_checkout_e2e.py").write_text("def test_ok(): pass\n", encoding="utf-8")
     py_cfg_ctx = analyze_repository(py_cfg)
     py_cfg_lang = py_cfg_ctx.get_language("python")
     assert py_cfg_lang is not None
@@ -1515,6 +1533,7 @@ test = ["pytest-cov"]
 """,
         encoding="utf-8",
     )
+    (uv_dir / "test_app.py").write_text("def test_ok(): pass\n", encoding="utf-8")
     indexer = RepoIndexer(uv_dir)
     context = ProjectContext(repo_name="uv-app", repo_root=str(uv_dir))
     detector = PythonDetector()
@@ -1523,7 +1542,7 @@ test = ["pytest-cov"]
     assert len(context.languages) == 1
     py = context.languages[0]
     assert py.package_manager == "uv"
-    assert py.install_cmd == "uv sync --frozen --all-extras --all-groups"
+    assert py.install_cmd == "uv sync --frozen --all-extras --group test"
     assert py.test_cmd == "uv run python -m pytest"
     assert py.lint_cmd == "uv run ruff check ."
 

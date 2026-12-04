@@ -96,8 +96,17 @@ def _strip_parked_comments(node: Any, max_col: int) -> None:
         node = node[last_key]
 
 
-# Step names Heurix gives the test steps of a generated job: `Run tests (python)`, `Run E2E tests (playwright)`.
-_GENERATED_TEST_STEP_RE = re.compile(r"^run (?:e2e )?tests \(.+\)$")
+# Step names that say what a generated job runs: `Run tests (python)`, `Run E2E tests (playwright)`,
+# `Lint code (python)`, `Build (rust)`.
+_GENERATED_TEST_STEP_RE = re.compile(r"^(?:run (?:e2e )?tests|lint code|build) \(.+\)$")
+# Runtime set up by a generated job that only installs dependencies (a package with no tests or linter).
+_SETUP_ACTION_LANGUAGES = {
+    "actions/setup-python": "python",
+    "actions/setup-node": "node",
+    "oven-sh/setup-bun": "node",
+    "actions/setup-go": "go",
+    "dtolnay/rust-toolchain": "rust",
+}
 
 
 def _is_generated_job_id(job_id: Any) -> bool:
@@ -113,8 +122,15 @@ def _job_steps(job: Any) -> list[Any]:
 
 def _generated_test_keys(job: Any) -> frozenset[str]:
     """Names of the steps that mark `job` as a Heurix test job and say what it tests."""
-    names = (_normalize_step_name(step) for step in _job_steps(job))
-    return frozenset(n for n in names if n is not None and _GENERATED_TEST_STEP_RE.match(n))
+    steps = _job_steps(job)
+    names = [_normalize_step_name(step) for step in steps]
+    keys = {n for n in names if n is not None and _GENERATED_TEST_STEP_RE.match(n)}
+    if not keys and "install dependencies" in names:
+        for step, name in zip(steps, names, strict=True):
+            language = _SETUP_ACTION_LANGUAGES.get(_normalize_step_uses(step) or "")
+            if language and name is not None and name.startswith("set up "):
+                keys.add(f"install ({language})")
+    return frozenset(keys)
 
 
 def _has_generated_checkout(job: Any) -> bool:
@@ -208,19 +224,59 @@ def _reconcile_action_ref(existing_uses: Any, new_uses: Any, keep_existing: bool
 _RETIRED_GOLANGCI_STEP = ("run golangci-lint", "golangci/golangci-lint-action", "v1.57")
 
 
-def _is_retired_generated_step(step: Any) -> bool:
-    """True for a step that an earlier Heurix generated and no longer works as written."""
+# Python steps Heurix 0.6.0 and earlier generated even when they had nothing to run: a test step
+# with no tests to collect (pytest and, since Python 3.12, unittest exit with status 5), a linter
+# the job never installed, an E2E step with no E2E tests. When the regenerated job has no such
+# step, an unedited old one is dropped: (step name, `run` pattern, reason).
+_PY_PREFIX = r"(?:(?:uv run(?: --with pytest)?|poetry run) )?"
+_RETIRED_RUN_STEPS: tuple[tuple[str, re.Pattern[str], str], ...] = (
+    (
+        "run tests (python)",
+        re.compile(rf"^{_PY_PREFIX}python (?:-m (?:pytest|unittest discover)|manage\.py test)$"),
+        "no Python tests for it to collect; add tests and re-run hx generate to get it back",
+    ),
+    (
+        "lint code (python)",
+        re.compile(rf"^{_PY_PREFIX}(?:ruff check|flake8) \.$"),
+        "the job doesn't install the linter; add it to the dev dependencies to get the step back",
+    ),
+    (
+        "run e2e tests (playwright)",
+        re.compile(rf"^{_PY_PREFIX}python -m pytest (?:tests/e2e|e2e|-k e2e)$"),
+        "no Python end-to-end tests for it to collect",
+    ),
+    (
+        "install playwright browsers",
+        re.compile(rf"^{_PY_PREFIX}(?:npx |pnpm exec |yarn |bunx )?(?:python -m )?playwright install(?: .*)?$"),
+        "the job no longer runs Playwright tests",
+    ),
+)
+
+
+def _retired_generated_step_reason(step: Any) -> str | None:
+    """Why a step an earlier Heurix generated is dropped when the regenerated job has no step like it."""
     if not isinstance(step, (dict, CommentedMap)):
-        return False
+        return None
+    name = _normalize_step_name(step)
     with_cfg = step.get("with")
-    if not isinstance(with_cfg, (dict, CommentedMap)) or set(with_cfg) - {"version", "working-directory"}:
-        return False
-    name, action, version = _RETIRED_GOLANGCI_STEP
-    return (
-        _normalize_step_name(step) == name
-        and _normalize_step_uses(step) == action
-        and str(with_cfg.get("version", "")).strip() == version
-    )
+    if isinstance(with_cfg, (dict, CommentedMap)) and not set(with_cfg) - {"version", "working-directory"}:
+        golangci_name, action, version = _RETIRED_GOLANGCI_STEP
+        if (
+            name == golangci_name
+            and _normalize_step_uses(step) == action
+            and str(with_cfg.get("version", "")).strip() == version
+        ):
+            return (
+                "golangci-lint v1.57 can't lint current Go modules; add a golangci-lint v2 config to get a lint "
+                "step back"
+            )
+    run = step.get("run")
+    if not isinstance(run, str) or set(step) - {"name", "run", "env", "working-directory"}:
+        return None
+    for step_name, pattern, reason in _RETIRED_RUN_STEPS:
+        if name == step_name and pattern.match(run.strip()):
+            return reason
+    return None
 
 
 def _normalize_step_name(step: Any) -> str | None:
@@ -1137,11 +1193,9 @@ class SmartMerger:
 
         def _append_existing(ex_idx: int) -> None:
             step = existing_steps[ex_idx]
-            if ex_idx not in ex_to_new and not ex_preserved[ex_idx] and _is_retired_generated_step(step):
-                self.retired.append(
-                    f"jobs.{job_id}.steps['{step.get('name')}']: removed (golangci-lint v1.57 can't lint current "
-                    "Go modules; add a golangci-lint v2 config to get a lint step back)"
-                )
+            reason = None if ex_idx in ex_to_new or ex_preserved[ex_idx] else _retired_generated_step_reason(step)
+            if reason:
+                self.retired.append(f"jobs.{job_id}.steps['{step.get('name')}']: removed ({reason})")
                 return
             if ex_idx + 1 in step_comments:
                 _strip_parked_comments(step, step_comments[ex_idx + 1][1])

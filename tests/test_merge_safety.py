@@ -16,6 +16,7 @@ from ruamel.yaml import YAML
 from typer.testing import CliRunner
 
 from heurix.cli import app
+from heurix.core.merger import SmartMerger
 from heurix.core.paths import existing_variant
 from heurix.detectors import analyze_repository, stable_repo_name
 
@@ -273,3 +274,459 @@ def test_policy_paths_replace_paths_ignore_rather_than_sitting_beside_it(tmp_pat
         assert on[trigger]["paths"] == ["src/**"]
         assert "paths-ignore" not in on[trigger]
     assert "on.push.paths-ignore" in out
+
+
+# ---------------------------------------------------------------------------
+# B1: only jobs Heurix generated are updated
+# ---------------------------------------------------------------------------
+
+NODE_REPO = {
+    "package.json": '{"name": "express", "scripts": {"test": "mocha", "lint": "eslint ."}}',
+    "package-lock.json": '{"lockfileVersion": 3}',
+    "index.js": "module.exports = {}\n",
+}
+
+EXPRESS_CI = """name: ci
+
+on:
+  push:
+    branches:
+      - master
+    paths-ignore:
+      - '*.md'
+  pull_request:
+
+jobs:
+  test:
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-latest, windows-latest]
+        node-version: [18, 19, 20]
+
+    name: Node.js ${{ matrix.node-version }} - ${{matrix.os}}
+
+    runs-on: ${{ matrix.os }}
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Setup Node.js ${{ matrix.node-version }}
+        uses: actions/setup-node@v4
+        with:
+          node-version: ${{ matrix.node-version }}
+
+      - name: Install dependencies
+        run: npm install
+
+      - name: Run tests
+        shell: bash
+        run: npm run test-ci
+
+  coverage:
+    needs: test
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - run: echo coverage
+"""
+
+
+def _ci(repo: Path, name: str = "ci.yml") -> str:
+    return (repo / ".github" / "workflows" / name).read_text(encoding="utf-8")
+
+
+def _jobs(text: str) -> dict:
+    return YAML(typ="safe").load(text)["jobs"]
+
+
+def test_hand_written_test_job_is_left_alone(tmp_path: Path):
+    repo = _write(tmp_path / "express", {**NODE_REPO, ".github/workflows/ci.yml": EXPRESS_CI})
+    out = _generate(repo)
+    merged = _ci(repo)
+
+    # The original file is unchanged; Heurix's job is appended under its own ID.
+    assert merged.startswith(EXPRESS_CI)
+    jobs = _jobs(merged)
+    assert list(jobs) == ["test", "coverage", "heurix-test"]
+    assert jobs["coverage"]["needs"] == "test"
+    assert any(s.get("name") == "Run tests (node)" for s in jobs["heurix-test"]["steps"])
+    assert "jobs.test: Heurix didn't generate it" in out
+    assert "jobs.heurix-test" in out
+
+    _generate(repo)
+    assert _ci(repo) == merged
+
+
+def test_heurix_job_returns_to_its_id_when_the_hand_written_one_goes(tmp_path: Path):
+    repo = _write(tmp_path / "express", {**NODE_REPO, ".github/workflows/ci.yml": EXPRESS_CI})
+    _generate(repo)
+    text = _ci(repo)
+    start, end = text.index("  test:\n"), text.index("  coverage:\n")
+    (repo / ".github/workflows/ci.yml").write_text(text[:start] + text[end:], encoding="utf-8")
+
+    out = _generate(repo)
+    jobs = _jobs(_ci(repo))
+    assert "heurix-test" not in jobs
+    assert any(s.get("name") == "Run tests (node)" for s in jobs["test"]["steps"])
+    assert "jobs.heurix-test: renamed to jobs.test" in out
+
+
+def test_preserved_hand_written_job_stands_in_for_heurix_job(tmp_path: Path):
+    preserved = EXPRESS_CI.replace("jobs:\n  test:\n", "jobs:\n  # @heurix:preserve\n  test:\n")
+    repo = _write(tmp_path / "express", {**NODE_REPO, ".github/workflows/ci.yml": preserved})
+    out = _generate(repo)
+    assert _ci(repo) == preserved
+    assert "Heurix didn't generate it" not in out
+
+
+def test_existing_heurix_style_jobs_are_still_updated(tmp_path: Path):
+    """A job with Heurix's own steps is Heurix's, even in a file without the header comment."""
+    existing = """name: CI
+on: [push]
+jobs:
+  test:
+    runs-on: ubuntu-22.04
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+      - name: Install dependencies
+        run: npm install
+      - name: Run tests (node)
+        run: npm run old-test
+"""
+    repo = _write(tmp_path / "app", {**NODE_REPO, ".github/workflows/ci.yml": existing})
+    out = _generate(repo)
+    jobs = _jobs(_ci(repo))
+    assert list(jobs) == ["test"]
+    assert jobs["test"]["runs-on"] == "ubuntu-latest"
+    assert "jobs.test.runs-on: 'ubuntu-22.04' -> 'ubuntu-latest'" in out
+
+
+def test_written_by_heurix_recognises_each_kind_of_generated_job():
+    from heurix.core.merger import _written_by_heurix
+
+    checkout = {"name": "Checkout repository", "uses": "actions/checkout@v7"}
+    deploy = {"steps": [checkout, {"name": "Deploy to Vercel (Production)", "uses": "amondnet/vercel-action@v25"}]}
+    install_only = {
+        "steps": [
+            checkout,
+            {"name": "Set up Node.js 20", "uses": "actions/setup-node@v4"},
+            {"name": "Install dependencies", "run": "npm ci"},
+        ]
+    }
+    lint = {"steps": [checkout, {"name": "Lint code (python)", "run": "ruff check ."}]}
+    bare = {"steps": [checkout]}
+    hand_written = {"steps": [{"uses": "actions/checkout@v4"}, {"name": "Run tests", "run": "npm test"}]}
+    renamed_checkout = {"steps": [{"name": "Checkout", "uses": "actions/checkout@v4"}, lint["steps"][1]]}
+
+    for job in (deploy, install_only, lint):
+        assert _written_by_heurix(job, {"steps": []}, heurix_workflow=False)
+    # Only steps the generated job also has: Heurix's job from before it had anything to run.
+    assert _written_by_heurix(bare, {"steps": [checkout, lint["steps"][1]]}, heurix_workflow=False)
+    assert not _written_by_heurix({"steps": [checkout, {"run": "make"}]}, {"steps": [checkout]}, heurix_workflow=False)
+    assert not _written_by_heurix(hand_written, {"steps": []}, heurix_workflow=False)
+    assert not _written_by_heurix(renamed_checkout, {"steps": []}, heurix_workflow=False)
+    assert _written_by_heurix(hand_written, {"steps": []}, heurix_workflow=True)
+
+
+HEADER = "# Synthesized deterministically by Heurix (hx)\n"
+
+
+def _merge(existing: str, new: str) -> tuple[dict, SmartMerger, str]:
+    merger = SmartMerger()
+    text = merger.merge_yaml(existing, new)
+    return YAML(typ="safe").load(text), merger, text
+
+
+def test_user_matrix_axes_and_matrix_references_survive_regeneration():
+    existing = (
+        HEADER
+        + """name: CI
+jobs:
+  test:
+    runs-on: ubuntu-latest
+    strategy:
+      fail-fast: false
+      max-parallel: 2
+      matrix:
+        python-version: ['3.11', '3.12']
+        arch: [x64, arm64]
+        include:
+          - arch: arm64
+            experimental: true
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v7
+      - name: Set up Python ${{ matrix.python-version }}
+        uses: actions/setup-python@v6
+        with:
+          python-version: ${{ matrix.python-version }}
+          architecture: ${{ matrix.arch }}
+      - name: Run tests (python)
+        run: python -m pytest
+        continue-on-error: ${{ matrix.experimental == true }}
+"""
+    )
+    new = (
+        HEADER
+        + """name: CI
+jobs:
+  test:
+    runs-on: ubuntu-latest
+    strategy:
+      fail-fast: false
+      matrix:
+        python-version: ['3.12', '3.13']
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v7
+      - name: Set up Python ${{ matrix.python-version }}
+        uses: actions/setup-python@v6
+        with:
+          python-version: ${{ matrix.python-version }}
+      - name: Run tests (python)
+        run: python -m pytest
+"""
+    )
+    doc, merger, _ = _merge(existing, new)
+    job = doc["jobs"]["test"]
+    assert job["strategy"] == {
+        "fail-fast": False,
+        "max-parallel": 2,
+        "matrix": {
+            "python-version": ["3.12", "3.13"],
+            "arch": ["x64", "arm64"],
+            "include": [{"arch": "arm64", "experimental": True}],
+        },
+    }
+    setup = job["steps"][1]
+    assert setup["with"] == {"python-version": "${{ matrix.python-version }}", "architecture": "${{ matrix.arch }}"}
+    assert job["steps"][2]["continue-on-error"] == "${{ matrix.experimental == true }}"
+    assert merger.replaced == ['jobs.test.strategy.matrix.python-version: \'["3.11", "3.12"]\' -> \'["3.12", "3.13"]\'']
+
+
+def test_runs_on_from_a_user_matrix_axis_is_kept():
+    existing = (
+        HEADER
+        + """jobs:
+  test:
+    runs-on: ${{ matrix.platform }}
+    strategy:
+      matrix:
+        platform: [ubuntu-latest, windows-latest]
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v7
+      - name: Run tests (node)
+        run: npm test
+"""
+    )
+    new = (
+        HEADER
+        + """jobs:
+  test:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v7
+      - name: Run tests (node)
+        run: npm test
+"""
+    )
+    doc, merger, _ = _merge(existing, new)
+    job = doc["jobs"]["test"]
+    assert job["runs-on"] == "${{ matrix.platform }}"
+    assert job["strategy"] == {"matrix": {"platform": ["ubuntu-latest", "windows-latest"]}}
+    assert merger.replaced == []
+
+
+def test_heurix_matrix_is_removed_when_no_longer_generated_and_its_references_go_with_it():
+    existing = (
+        HEADER
+        + """jobs:
+  test:
+    runs-on: ${{ matrix.os }}
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-latest, macos-latest]
+        python-version: ['3.11', '3.12']
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v7
+      - name: Set up Python ${{ matrix.python-version }}
+        uses: actions/setup-python@v6
+        with:
+          python-version: ${{ matrix.python-version }}
+      - name: Run tests (python)
+        run: python -m pytest
+"""
+    )
+    new = (
+        HEADER
+        + """jobs:
+  test:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v7
+      - name: Set up Python 3.12
+        uses: actions/setup-python@v6
+        with:
+          python-version: '3.12'
+      - name: Run tests (python)
+        run: python -m pytest
+"""
+    )
+    doc, merger, text = _merge(existing, new)
+    job = doc["jobs"]["test"]
+    assert "strategy" not in job
+    assert "matrix." not in text
+    assert job["runs-on"] == "ubuntu-latest"
+    assert any(note.startswith("jobs.test.strategy: removed") for note in merger.replaced)
+    assert "jobs.test.runs-on: '${{ matrix.os }}' -> 'ubuntu-latest'" in merger.replaced
+
+
+def test_user_keys_on_a_generated_step_are_kept_and_every_dropped_value_is_listed():
+    existing = (
+        HEADER
+        + """jobs:
+  test:
+    runs-on: ubuntu-latest
+    services:
+      redis:
+        image: redis:7
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v7
+      - name: Set up Node.js 20
+        uses: actions/setup-node@v4
+        with:
+          node-version: 20
+          cache: npm
+      - name: Run tests (node)
+        id: tests
+        if: github.event_name == 'push'
+        run: npm test
+        env:
+          DATABASE_URL: postgres://localhost/test
+          CI: 'true'
+        timeout-minutes: 10
+"""
+    )
+    new = (
+        HEADER
+        + """jobs:
+  test:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v7
+      - name: Set up Node.js 22
+        uses: actions/setup-node@v4
+        with:
+          node-version: '22'
+      - name: Run tests (node)
+        run: npm run test:ci
+        env:
+          CI: '1'
+"""
+    )
+    doc, merger, _ = _merge(existing, new)
+    run = doc["jobs"]["test"]["steps"][2]
+    assert run == {
+        "name": "Run tests (node)",
+        "id": "tests",
+        "if": "github.event_name == 'push'",
+        "run": "npm run test:ci",
+        "env": {"CI": "1", "DATABASE_URL": "postgres://localhost/test"},
+        "timeout-minutes": 10,
+    }
+    assert "cache" not in doc["jobs"]["test"]["steps"][1]["with"]
+    assert sorted(merger.replaced) == sorted(
+        [
+            'jobs.test.services: removed (\'{"redis": {"image": "redis:7"}}\')',
+            "jobs.test.steps['Set up Node.js 22'].with.node-version: '20' -> '22'",
+            "jobs.test.steps['Set up Node.js 22'].with.cache: removed ('npm')",
+            "jobs.test.steps['Run tests (node)'].run: 'npm test' -> 'npm run test:ci'",
+            "jobs.test.steps['Run tests (node)'].env.CI: 'true' -> '1'",
+        ]
+    )
+
+
+def test_needs_and_working_directory_changes_are_listed():
+    existing = (
+        HEADER
+        + """jobs:
+  test-web:
+    needs: lint
+    runs-on: ubuntu-latest
+    defaults:
+      run:
+        working-directory: apps/old
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v7
+      - name: Run tests (node)
+        run: npm test
+  lint:
+    runs-on: ubuntu-latest
+    steps:
+      - run: echo lint
+"""
+    )
+    new = (
+        HEADER
+        + """jobs:
+  test-web:
+    needs: changes
+    runs-on: ubuntu-latest
+    defaults:
+      run:
+        working-directory: apps/web
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v7
+      - name: Run tests (node)
+        run: npm test
+"""
+    )
+    doc, merger, _ = _merge(existing, new)
+    assert doc["jobs"]["test-web"]["defaults"]["run"]["working-directory"] == "apps/web"
+    assert merger.replaced == [
+        "jobs.test-web.defaults.run.working-directory: 'apps/old' -> 'apps/web'",
+        "jobs.test-web.needs: 'lint' -> 'changes'",
+    ]
+
+
+def test_generated_jobs_needing_a_renamed_job_follow_it():
+    existing = """jobs:
+  test:
+    runs-on: ubuntu-latest
+    steps:
+      - run: make test
+"""
+    new = """jobs:
+  test:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v7
+      - name: Run tests (node)
+        run: npm test
+  deploy_vercel:
+    needs: test
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v7
+      - name: Deploy to Vercel (Production)
+        uses: amondnet/vercel-action@v25
+"""
+    doc, merger, _ = _merge(existing, new)
+    assert list(doc["jobs"]) == ["test", "heurix-test", "deploy_vercel"]
+    assert doc["jobs"]["test"] == {"runs-on": "ubuntu-latest", "steps": [{"run": "make test"}]}
+    assert doc["jobs"]["deploy_vercel"]["needs"] == "heurix-test"
+    assert merger.kept == [
+        "jobs.test: Heurix didn't generate it, so it is left alone; Heurix's job is added as jobs.heurix-test"
+    ]

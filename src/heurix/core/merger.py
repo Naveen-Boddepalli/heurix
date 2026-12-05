@@ -5,6 +5,7 @@ Non-Destructive Smart Merge and AST Round-Trip Preservation.
 from __future__ import annotations
 
 import io
+import json
 import re
 from collections.abc import Iterable
 from itertools import pairwise
@@ -109,10 +110,107 @@ _SETUP_ACTION_LANGUAGES = {
 }
 
 
+# First comment line of every workflow Heurix writes (templates/workflows/ci.yml.j2).
+_HEURIX_WORKFLOW_HEADER = "synthesized deterministically by heurix"
+# A generated job whose ID is already taken by a job Heurix didn't write gets this prefix.
+CONFLICT_JOB_PREFIX = "heurix-"
+# `Deploy to Netlify (Production)`, `Deploy to Vercel (Production)`, `Deploy to Firebase Hosting`.
+_DEPLOY_STEP_RE = re.compile(r"^deploy to (?:netlify|vercel|firebase)\b")
+_MATRIX_REF_RE = re.compile(r"\bmatrix\.([A-Za-z_][\w-]*)")
+# Matrix axes Heurix generates: `os` ([matrix] os in .heurix.toml) and each language's version axis.
+_GENERATED_MATRIX_AXES = frozenset({"os", "python-version", "node-version", "go-version", "toolchain"})
+# Step keys a generated step replaces outright; any other key on an existing step is carried over.
+_GENERATED_STEP_KEYS = frozenset({"name", "uses", "run", "with", "env"})
+
+
 def _is_generated_job_id(job_id: Any) -> bool:
     """True for the job IDs Heurix gives test jobs: `test`, `test-<language|package>`, `test-e2e`."""
-    jid = str(job_id)
+    jid = str(job_id).removeprefix(CONFLICT_JOB_PREFIX)
     return jid == "test" or jid.startswith("test-")
+
+
+def _is_heurix_workflow(raw_existing: str) -> bool:
+    """True when the file starts with the comment block Heurix writes at the top of a workflow."""
+    for line in raw_existing.splitlines():
+        stripped = line.strip()
+        if not stripped:
+            continue
+        if not stripped.startswith("#"):
+            return False
+        if _HEURIX_WORKFLOW_HEADER in stripped.lower():
+            return True
+    return False
+
+
+def _written_by_heurix(job: Any, new_job: Any, heurix_workflow: bool) -> bool:
+    """
+    True when an existing job is one Heurix generated, so a regenerated job may update it.
+
+    In a file that starts with Heurix's header comment, every job with a generated ID is. In any
+    other file the job needs Heurix's `Checkout repository` step and either a step Heurix names
+    after what the job does (`Run tests (node)`, `Lint code (python)`, `Build (rust)`, `Deploy to
+    Vercel (Production)`, or the setup-and-install steps of a job with nothing to test) or only
+    steps the generated job also has. A hand-written job that happens to use an ID Heurix
+    generates, such as `test`, has none of these.
+    """
+    if not isinstance(job, dict):
+        return False
+    if heurix_workflow:
+        return True
+    if not _has_generated_checkout(job):
+        return False
+    if _generated_test_keys(job):
+        return True
+    steps = _job_steps(job)
+    if any(name is not None and _DEPLOY_STEP_RE.match(name) for name in map(_normalize_step_name, steps)):
+        return True
+    return _exact_step_matches(steps, _job_steps(new_job)) == len(steps)
+
+
+def _matrix_refs(value: Any) -> set[str]:
+    """Matrix axes a value refers to (`${{ matrix.os }}` -> {"os"}), searching nested values."""
+    if isinstance(value, str):
+        return set(_MATRIX_REF_RE.findall(value)) if "${{" in value else set()
+    if isinstance(value, dict):
+        return set().union(*(_matrix_refs(v) for v in value.values())) if value else set()
+    if isinstance(value, (list, tuple)):
+        return set().union(*(_matrix_refs(v) for v in value)) if value else set()
+    return set()
+
+
+def _drops_matrix_ref(old: Any, new: Any, axes: set[str] | None) -> bool:
+    """
+    True when replacing `old` with `new` would lose a `${{ matrix.<axis> }}` reference to one of
+    the job's matrix `axes` (None: the matrix is an expression, so any axis may exist).
+    """
+    lost = _matrix_refs(old) - _matrix_refs(new)
+    return bool(lost if axes is None else lost & axes)
+
+
+def _matrix_axes(job: Any) -> set[str] | None:
+    """The job's matrix axes; None when the matrix is an expression such as `${{ fromJSON(...) }}`."""
+    strategy = job.get("strategy") if isinstance(job, dict) else None
+    if strategy is None:
+        return set()
+    matrix = strategy.get("matrix") if isinstance(strategy, dict) else None
+    if not isinstance(strategy, dict) or (matrix is not None and not isinstance(matrix, dict)):
+        return None
+    if matrix is None:
+        return set()
+    axes = {str(axis) for axis in matrix if axis not in ("include", "exclude")}
+    for extra in ("include", "exclude"):
+        entries = matrix.get(extra)
+        if isinstance(entries, (list, CommentedSeq)):
+            axes.update(str(k) for entry in entries if isinstance(entry, dict) for k in entry)
+    return axes
+
+
+def _brief(value: Any) -> str:
+    """Short one-line rendering of a YAML value for merge notices."""
+    plain = SmartMerger._plain(value)
+    text = plain if isinstance(plain, str) else json.dumps(plain, default=str, ensure_ascii=False)
+    text = " ".join(str(text).split())
+    return f"'{text}'" if len(text) <= 80 else f"'{text[:77]}...'"
 
 
 def _job_steps(job: Any) -> list[Any]:
@@ -452,6 +550,10 @@ class SmartMerger:
         self.hardened: list[str] = []
         # Generated jobs the last merge renamed or removed, and `needs:` entries updated to match.
         self.retired: list[str] = []
+        # Hand-written jobs with an ID Heurix generates, kept as they are, and the ID Heurix's job got.
+        self.kept: list[str] = []
+        # Matrix axes of the job being merged (None: unknown), for `_drops_matrix_ref`.
+        self._axes: set[str] | None = set()
 
     def merge_yaml(self, existing_content: str, new_content: str) -> str:
         """
@@ -461,6 +563,7 @@ class SmartMerger:
         self.replaced = []
         self.hardened = []
         self.retired = []
+        self.kept = []
         if not existing_content.strip():
             return new_content
 
@@ -588,33 +691,32 @@ class SmartMerger:
                     self._insert_near(result, key, new[key], before=before)
                     self.hardened.append(key)
 
-        # Preserve custom jobs
+        # Jobs the user wrote (deploy, slack_notify, or a hand-written `test`) are kept as they are.
         existing_jobs = result.get("jobs", CommentedMap())
-        new_jobs = new.get("jobs", CommentedMap())
+        if not isinstance(existing_jobs, dict):
+            existing_jobs = CommentedMap()
+        new_jobs, kept_as_is = self._assign_job_ids(existing_jobs, new.get("jobs", CommentedMap()), raw_existing)
+
+        job_comments = self._take_job_comments(existing_jobs, raw_existing.splitlines())
+        renamed, removed = self._retire_generated_jobs(existing_jobs, new_jobs, raw_existing, keep=kept_as_is)
+        retired_ids = set(renamed.values()) | removed
+        sources = {job_id: (job_id if job_id in existing_jobs else renamed.get(job_id)) for job_id in new_jobs}
 
         merged_jobs = CommentedMap()
-        job_comments = self._take_job_comments(existing_jobs, raw_existing.splitlines())
-        renamed, removed = self._retire_generated_jobs(existing_jobs, new_jobs, raw_existing)
-
-        # Add all new jobs
-        for job_id, job_val in new_jobs.items():
-            source_id = job_id if job_id in existing_jobs else renamed.get(job_id)
-            if source_id is not None:
-                # Merge the managed job (or the job it was generated as before a rename)
+        for job_id in self._job_order(existing_jobs, new_jobs, sources, retired_ids):
+            source_id = sources.get(job_id) if job_id in new_jobs else None
+            if job_id not in new_jobs:
+                merged_jobs[job_id] = existing_jobs[job_id]
+            elif source_id is not None:
+                # Update the generated job (or the job it was generated as before a rename)
                 merged_jobs[job_id] = self._merge_job(
-                    existing_jobs[source_id], job_val, raw_existing, job_id=str(job_id)
+                    existing_jobs[source_id], new_jobs[job_id], raw_existing, job_id=str(job_id)
                 )
             else:
-                merged_jobs[job_id] = job_val
-
-        # Preserve custom user jobs (e.g. deploy, slack_notify)
-        retired_ids = set(renamed.values()) | removed
-        for job_id, job_val in existing_jobs.items():
-            if job_id not in merged_jobs and job_id not in retired_ids:
-                merged_jobs[job_id] = job_val
+                merged_jobs[job_id] = new_jobs[job_id]
 
         self._redirect_needs(merged_jobs, {old: new for new, old in renamed.items()}, removed)
-        sources = {job_id: (job_id if job_id in existing_jobs else renamed.get(job_id)) for job_id in merged_jobs}
+        sources = {job_id: sources.get(job_id, job_id) if job_id in new_jobs else job_id for job_id in merged_jobs}
         for job_id, source_id in sources.items():
             block = job_comments.get(source_id) if source_id is not None else None
             if block:
@@ -693,8 +795,90 @@ class SmartMerger:
             markers[str(key)] = (own, anywhere)
         return markers
 
+    def _assign_job_ids(self, existing_jobs: Any, new_jobs: Any, raw_existing: str) -> tuple[CommentedMap, set[Any]]:
+        """
+        Decide which existing job each generated job updates.
+
+        A generated job updates the existing job with its ID only when Heurix wrote that job (see
+        `_written_by_heurix`). When the user wrote it, theirs is kept untouched and the generated
+        job is added as `heurix-<id>` (listed in `self.kept`), with `needs:` in the other
+        generated jobs pointing at the new ID. A job with a preserve directive on or above its key
+        is kept as it is, and Heurix adds no job of its own in its place.
+
+        Returns the generated jobs keyed by the IDs they get, and the existing IDs to keep as is.
+        """
+        if not isinstance(new_jobs, dict):
+            return CommentedMap(), set()
+        heurix_workflow = _is_heurix_workflow(raw_existing)
+        markers = self._job_preserve_markers(existing_jobs, raw_existing.splitlines()) or {}
+        final_ids: dict[Any, Any] = {}
+        kept: set[Any] = set()
+        for job_id, new_job in new_jobs.items():
+            final = job_id
+            if job_id in existing_jobs and not markers.get(str(job_id), (False, False))[0]:
+                if not _written_by_heurix(existing_jobs[job_id], new_job, heurix_workflow):
+                    kept.add(job_id)
+                    final = f"{CONFLICT_JOB_PREFIX}{job_id}"
+                    counter = 2
+                    # An existing `heurix-<id>` job is the one an earlier merge added: update it.
+                    while final in new_jobs:
+                        final = f"{CONFLICT_JOB_PREFIX}{job_id}-{counter}"
+                        counter += 1
+                    self.kept.append(
+                        f"jobs.{job_id}: Heurix didn't generate it, so it is left alone; Heurix's job is "
+                        f"added as jobs.{final}"
+                    )
+            if final in existing_jobs and markers.get(str(final), (False, False))[0]:
+                kept.add(final)
+                continue
+            final_ids[job_id] = final
+
+        assigned = CommentedMap()
+        renames = {old: new for old, new in final_ids.items() if old != new}
+        for job_id, final in final_ids.items():
+            job = new_jobs[job_id]
+            needs = job.get("needs") if renames and isinstance(job, dict) else None
+            if isinstance(needs, str) and needs in renames:
+                job = job.copy()
+                job["needs"] = renames[needs]
+            elif isinstance(needs, (list, CommentedSeq)) and any(dep in renames for dep in needs):
+                job = job.copy()
+                job["needs"] = [renames.get(dep, dep) for dep in needs]
+            assigned[final] = job
+        return assigned, kept
+
+    @staticmethod
+    def _job_order(existing_jobs: Any, new_jobs: Any, sources: dict[Any, Any], retired: set[Any]) -> list[Any]:
+        """
+        Job IDs in the order the merged workflow lists them.
+
+        Existing jobs keep their places; a generated job that updates one takes its place. A
+        generated job with no existing counterpart goes right after the generated job before it,
+        or before the first generated job already placed, or at the end.
+        """
+        placed_from = {source: job_id for job_id, source in sources.items() if source is not None}
+        order: list[Any] = []
+        for job_id in existing_jobs:
+            if job_id in placed_from:
+                order.append(placed_from[job_id])
+            elif job_id not in retired and job_id not in new_jobs:
+                order.append(job_id)
+        last: int | None = None
+        for job_id in new_jobs:
+            if job_id in order:
+                last = order.index(job_id)
+                continue
+            if last is None:
+                placed = [order.index(j) for j in new_jobs if j in order]
+                pos = min(placed) if placed else len(order)
+            else:
+                pos = last + 1
+            order.insert(pos, job_id)
+            last = pos
+        return order
+
     def _retire_generated_jobs(
-        self, existing_jobs: Any, new_jobs: Any, raw_existing: str
+        self, existing_jobs: Any, new_jobs: Any, raw_existing: str, keep: Iterable[Any] = ()
     ) -> tuple[dict[Any, Any], set[Any]]:
         """
         Find existing jobs Heurix generated under an ID it no longer produces.
@@ -713,7 +897,10 @@ class SmartMerger:
         A job with a preserve directive on or above its key is left as it is, and a job with one
         anywhere inside it is never removed. Jobs that don't look generated are custom and kept.
         """
-        orphans = [jid for jid in existing_jobs if jid not in new_jobs and _is_generated_job_id(jid)]
+        kept = set(keep)
+        orphans = [
+            jid for jid in existing_jobs if jid not in new_jobs and jid not in kept and _is_generated_job_id(jid)
+        ]
         if not orphans:
             return {}, set()
         markers = self._job_preserve_markers(existing_jobs, raw_existing.splitlines())
@@ -1043,36 +1230,180 @@ class SmartMerger:
             return [SmartMerger._plain(v) for v in value]
         return value
 
+    def _note_change(self, path: str, old: Any, new: Any) -> None:
+        """Record that the merge replaces `old` with `new` at `path`; nothing when they are equal."""
+        if self._plain(old) != self._plain(new):
+            self.replaced.append(f"{path}: {_brief(old)} -> {_brief(new)}")
+
     def _sync_key(self, merged_job: Any, existing_job: Any, new_job: Any, key: str, job_id: str) -> None:
-        """Take `key` from the synthesized job unless the user marked it preserved."""
+        """
+        Take `key` from the synthesized job unless the user marked it preserved, or the existing
+        value uses a matrix axis (`runs-on: ${{ matrix.os }}`) the generated value doesn't.
+        """
         if key in existing_job and self._key_has_inline_preserve(existing_job, key):
             return
         if key in new_job:
             old_val = existing_job.get(key)
             new_val = new_job[key]
-            if (
-                key in existing_job
-                and not isinstance(old_val, (dict, list))
-                and self._plain(old_val) != self._plain(new_val)
-            ):
-                self.replaced.append(f"jobs.{job_id}.{key}: '{old_val}' -> '{new_val}'")
+            if key in existing_job:
+                if _drops_matrix_ref(old_val, new_val, self._axes):
+                    return
+                self._note_change(f"jobs.{job_id}.{key}", old_val, new_val)
             merged_job[key] = new_val
-        elif key == "services":
-            merged_job.pop(key, None)
+        elif key == "services" and key in merged_job:
+            self.replaced.append(f"jobs.{job_id}.{key}: removed ({_brief(merged_job[key])})")
+            merged_job.pop(key)
+
+    def _merge_strategy(self, merged_job: Any, existing_job: Any, new_job: Any, job_id: str) -> None:
+        """
+        Update `strategy` without losing the user's part of it.
+
+        Heurix owns the matrix axes it generates (`os` and the language version axis): they are
+        updated to the generated values, or removed when the generated job has none. The user's
+        own axes, `include` / `exclude` and other strategy keys are kept, and a strategy is removed
+        only when no matrix is left in it. A matrix written as an expression
+        (`${{ fromJSON(...) }}`) is kept as it is. Every replaced or removed value is listed.
+        """
+        if self._key_has_inline_preserve(existing_job, "strategy"):
+            return
+        ex_strat = merged_job.get("strategy")
+        new_strat = new_job.get("strategy")
+        if ex_strat is None:
+            if new_strat is not None:
+                self._insert_near(merged_job, "strategy", new_strat, before="steps")
+            return
+        ex_matrix = ex_strat.get("matrix") if isinstance(ex_strat, dict) else None
+        if not isinstance(ex_strat, dict) or (ex_matrix is not None and not isinstance(ex_matrix, dict)):
+            return
+        new_strat = new_strat if isinstance(new_strat, dict) else {}
+        new_matrix = new_strat.get("matrix")
+        new_matrix = new_matrix if isinstance(new_matrix, dict) else {}
+
+        merged_strat = ex_strat.copy()
+        notes: list[str] = []
+        for key, value in new_strat.items():
+            if key == "matrix":
+                continue
+            if key in ex_strat and self._plain(ex_strat[key]) != self._plain(value):
+                notes.append(f"jobs.{job_id}.strategy.{key}: {_brief(ex_strat[key])} -> {_brief(value)}")
+            merged_strat[key] = value
+        merged_matrix = ex_matrix.copy() if isinstance(ex_matrix, dict) else CommentedMap()
+        for axis in list(merged_matrix):
+            if axis in _GENERATED_MATRIX_AXES and axis not in new_matrix:
+                notes.append(f"jobs.{job_id}.strategy.matrix.{axis}: removed ({_brief(merged_matrix[axis])})")
+                del merged_matrix[axis]
+        for axis, values in new_matrix.items():
+            if axis in merged_matrix and self._plain(merged_matrix[axis]) != self._plain(values):
+                notes.append(f"jobs.{job_id}.strategy.matrix.{axis}: {_brief(merged_matrix[axis])} -> {_brief(values)}")
+            merged_matrix[axis] = values
+
+        if merged_matrix:
+            merged_strat["matrix"] = merged_matrix
+        else:
+            merged_strat.pop("matrix", None)
+        if "matrix" not in merged_strat:
+            # Without a matrix, `fail-fast` and `max-parallel` do nothing.
+            self.replaced.append(f"jobs.{job_id}.strategy: removed ({_brief(ex_strat)})")
+            del merged_job["strategy"]
+            return
+        self.replaced.extend(notes)
+        merged_job["strategy"] = merged_strat
+
+    def _merge_step(self, existing_step: Any, new_step: Any, job_id: str) -> Any:
+        """
+        The generated step that replaces a matched existing one, keeping what the user added.
+
+        - `run` and `name`, and each `with` / `env` value, keep their existing value when it uses a
+          matrix axis (`${{ matrix.node-version }}`) the generated value doesn't; the job's
+          strategy is kept too, so those references stay valid.
+        - Other changed or dropped `run`, `uses` action and `with` values are listed in
+          `self.replaced`.
+        - `env` entries the generated step doesn't set, and keys it never sets (`id`, `if`,
+          `shell`, `continue-on-error`, `timeout-minutes`, `working-directory`), are carried over.
+        """
+        if not isinstance(existing_step, dict) or not isinstance(new_step, dict):
+            return new_step
+        step = new_step.copy()
+        label = str(step.get("name") or step.get("uses") or _normalize_step_run(step) or "")
+        path = f"jobs.{job_id}.steps['{label}']"
+
+        for key in ("name", "run"):
+            if key in existing_step and key in step and _drops_matrix_ref(existing_step[key], step[key], self._axes):
+                step[key] = existing_step[key]
+        old_run, new_run = _normalize_step_run(existing_step), _normalize_step_run(step)
+        if old_run and new_run and old_run != new_run:
+            self.replaced.append(f"{path}.run: '{old_run}' -> '{new_run}'")
+        elif old_run and not new_run:
+            self.replaced.append(f"{path}.run: removed ({_brief(old_run)})")
+
+        old_action, new_action = _normalize_step_uses(existing_step), _normalize_step_uses(step)
+        if old_action and new_action != old_action:
+            replacement = f"'{step['uses']}'" if new_action else "removed"
+            self.replaced.append(f"{path}.uses: '{existing_step['uses']}' -> {replacement}")
+        if new_action not in self.policy_pinned_actions:
+            kept_uses = _reconcile_action_ref(
+                existing_step.get("uses"), step.get("uses"), self.locked_action_refs is not None
+            )
+            if kept_uses is not None:
+                step["uses"] = kept_uses
+                self._carry_uses_eol_comment(existing_step, step)
+        step = self._reconcile_checkout_credentials(existing_step, step, job_id)
+
+        for key in ("with", "env"):
+            merged = self._merge_step_mapping(existing_step.get(key), step.get(key), f"{path}.{key}", key == "env")
+            if merged is not None:
+                step[key] = merged
+            elif key in step and not step[key]:
+                del step[key]
+
+        for key, value in existing_step.items():
+            if key in step or key in _GENERATED_STEP_KEYS:
+                continue
+            if key in ("id", "if") and isinstance(step, CommentedMap):
+                self._insert_near(step, key, value, after="name")
+            else:
+                step[key] = value
+        return step
+
+    def _merge_step_mapping(self, existing: Any, new: Any, path: str, keep_extra: bool) -> Any:
+        """
+        Merge a step's `with` or `env` mapping. Returns None to drop the key.
+
+        Generated values win, except an existing value that uses a matrix axis the generated one
+        doesn't. Existing entries the generated step lacks are kept when `keep_extra` (`env`) or
+        when they use a matrix axis, and listed as removed otherwise.
+        """
+        if not isinstance(existing, dict):
+            return new
+        merged = new.copy() if isinstance(new, dict) else CommentedMap()
+        for key, value in existing.items():
+            if key in merged:
+                if _drops_matrix_ref(value, merged[key], self._axes):
+                    merged[key] = value
+                else:
+                    self._note_change(f"{path}.{key}", value, merged[key])
+            elif keep_extra or _drops_matrix_ref(value, None, self._axes):
+                merged[key] = value
+            else:
+                self.replaced.append(f"{path}.{key}: removed ({_brief(value)})")
+        return merged if merged else None
 
     def _merge_job(self, existing_job: Any, new_job: Any, raw_existing: str, job_id: str = "") -> Any:
         if not isinstance(existing_job, dict) or not isinstance(new_job, dict):
             return new_job
 
         merged_job = existing_job.copy()
-        # Update runs-on, services, defaults, needs, and strategy from new_job.
+        # Update strategy, runs-on, services, defaults and needs from new_job.
         # A trailing `# @heurix:preserve` on the key line keeps the user's value.
+        self._merge_strategy(merged_job, existing_job, new_job, job_id)
+        self._axes = _matrix_axes(merged_job)
         self._sync_key(merged_job, existing_job, new_job, "runs-on", job_id)
         if self.harden and "timeout-minutes" in new_job and "timeout-minutes" not in merged_job:
             self._insert_near(merged_job, "timeout-minutes", new_job["timeout-minutes"], after="runs-on")
             self.hardened.append(f"jobs.{job_id}.timeout-minutes")
         self._sync_key(merged_job, existing_job, new_job, "services", job_id)
 
+        old_wd = _job_working_dir(existing_job)
         if "defaults" in new_job:
             new_defaults = new_job["defaults"]
             ex_defaults = merged_job.get("defaults")
@@ -1111,23 +1442,14 @@ class SmartMerger:
                     else:
                         merged_job.pop("defaults", None)
 
-        if "needs" in new_job and not self._key_has_inline_preserve(existing_job, "needs"):
-            merged_job["needs"] = new_job["needs"]
+        new_wd = _job_working_dir(merged_job)
+        if old_wd != new_wd and "defaults" in existing_job:
+            self.replaced.append(f"jobs.{job_id}.defaults.run.working-directory: '{old_wd}' -> '{new_wd}'")
 
-        if self._key_has_inline_preserve(existing_job, "strategy"):
-            pass
-        elif "strategy" in new_job:
-            new_strat = new_job["strategy"]
-            ex_strat = merged_job.get("strategy")
-            if isinstance(ex_strat, (dict, CommentedMap)) and isinstance(new_strat, (dict, CommentedMap)):
-                merged_strat = ex_strat.copy()
-                for k, v in new_strat.items():
-                    merged_strat[k] = v
-                merged_job["strategy"] = merged_strat
-            else:
-                merged_job["strategy"] = new_strat
-        else:
-            merged_job.pop("strategy", None)
+        if "needs" in new_job and not self._key_has_inline_preserve(existing_job, "needs"):
+            if "needs" in existing_job:
+                self._note_change(f"jobs.{job_id}.needs", existing_job["needs"], new_job["needs"])
+            merged_job["needs"] = new_job["needs"]
 
         # Steps merging
         if "steps" not in new_job and "steps" not in existing_job:
@@ -1208,21 +1530,7 @@ class SmartMerger:
                 _append_existing(new_to_ex[j])
             else:
                 if j in new_to_ex:
-                    existing_step = existing_steps[new_to_ex[j]]
-                    old_run = _normalize_step_run(existing_step)
-                    new_run = _normalize_step_run(new_step)
-                    if old_run and new_run and old_run != new_run:
-                        label = str(new_step.get("name") or new_run)
-                        self.replaced.append(f"jobs.{job_id}.steps['{label}'].run: '{old_run}' -> '{new_run}'")
-                    if _normalize_step_uses(new_step) not in self.policy_pinned_actions:
-                        kept_uses = _reconcile_action_ref(
-                            existing_step.get("uses"), new_step.get("uses"), self.locked_action_refs is not None
-                        )
-                        if kept_uses is not None:
-                            new_step = new_step.copy()
-                            new_step["uses"] = kept_uses
-                            self._carry_uses_eol_comment(existing_step, new_step)
-                    new_step = self._reconcile_checkout_credentials(existing_step, new_step, job_id)
+                    new_step = self._merge_step(existing_steps[new_to_ex[j]], new_step, job_id)
                     if new_to_ex[j] in step_comments:
                         comment_at[len(final_steps)] = step_comments[new_to_ex[j]][0]
                 final_steps.append(new_step)

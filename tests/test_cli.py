@@ -409,7 +409,8 @@ dependencies = ["pytest"]
     ci_dir.mkdir(parents=True)
     ci_file = ci_dir / "ci.yml"
     ci_file.write_text(
-        """name: CI
+        """# Synthesized deterministically by Heurix (hx)
+name: CI
 on:
   push:
     branches:

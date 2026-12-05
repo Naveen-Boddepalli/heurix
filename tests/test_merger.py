@@ -390,7 +390,8 @@ updates:
 def test_step_matching_updates_managed_and_retains_unmanaged_steps():
     from ruamel.yaml import YAML
 
-    existing_yaml = """name: CI
+    existing_yaml = """# Synthesized deterministically by Heurix (hx)
+name: CI
 jobs:
   test:
     runs-on: ubuntu-22.04
@@ -726,7 +727,8 @@ spec:
 def test_multijob_merger_syncs_defaults_needs_and_paths():
     from ruamel.yaml import YAML
 
-    existing_yaml = """# Custom monorepo CI
+    existing_yaml = """# Synthesized deterministically by Heurix (hx)
+# Custom monorepo CI
 name: CI
 on:
   push:
@@ -878,7 +880,8 @@ def test_matrix_merger_adds_updates_and_removes_stale_strategy():
     merger = SmartMerger()
 
     # 1. Existing single-pin workflow receives strategy.matrix + ${{ matrix.os }}
-    single_existing = """name: CI
+    single_existing = """# Synthesized deterministically by Heurix (hx)
+name: CI
 jobs:
   test:
     runs-on: ubuntu-latest
@@ -1105,7 +1108,8 @@ spec:
     assert "httpGet" not in dep_container["readinessProbe"]
 
     # 3. CI workflow merge with [ci.runners], pre_test/post_steps, excluded services cleanup, and @heurix:preserve
-    existing_ci = """name: CI
+    existing_ci = """# Synthesized deterministically by Heurix (hx)
+name: CI
 jobs:
   test:
     runs-on: ubuntu-latest
@@ -1363,7 +1367,8 @@ def test_inline_preserve_markers_on_adjacent_steps_are_stable():
 
 
 def _uses_wf(checkout: str, uv: str, rust: str = "dtolnay/rust-toolchain@stable") -> str:
-    return f"""name: CI
+    return f"""# Synthesized deterministically by Heurix (hx)
+name: CI
 jobs:
   test:
     runs-on: ubuntu-latest

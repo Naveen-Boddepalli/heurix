@@ -816,7 +816,7 @@ def test_multijob_polyglot_monorepo_splitting_and_paths():
     assert setup_py["with"]["cache-dependency-path"] == "apps/shared/requirements.txt"
     assert not any(s.get("name") == "Install dependencies" for s in jobs["test-apps-shared-python"]["steps"])
 
-    # Hybrid monorepo with active root package falls back to paths: ["**"]
+    # Hybrid monorepo with active root package: the root job tests everything, so no path filter
     hybrid_ctx = ProjectContext(
         repo_name="hybrid-mono",
         repo_root="/hybrid",
@@ -850,8 +850,8 @@ def test_multijob_polyglot_monorepo_splitting_and_paths():
     assert "test-apps-web" in hybrid_doc["jobs"]
     assert "defaults" not in hybrid_doc["jobs"]["test-python"]
     assert hybrid_doc["jobs"]["test-apps-web"]["defaults"]["run"]["working-directory"] == "apps/web"
-    assert hybrid_doc["on"]["push"]["paths"] == ["**"]
-    assert hybrid_doc["on"]["pull_request"]["paths"] == ["**"]
+    assert "paths" not in hybrid_doc["on"]["push"]
+    assert "paths" not in hybrid_doc["on"]["pull_request"]
 
 
 def test_multijob_scoped_services_secrets_and_deploy_needs():

@@ -4,6 +4,7 @@ Modular detectors for Heurix.
 
 from __future__ import annotations
 
+import configparser
 import sys
 from pathlib import Path
 
@@ -58,6 +59,48 @@ ALL_DETECTORS: list[BaseDetector] = [
 ]
 
 
+def _git_dir(root: Path) -> Path | None:
+    """The repository's git directory: `.git`, or for a worktree the main repository's."""
+    dot_git = root / ".git"
+    try:
+        if dot_git.is_dir():
+            return dot_git
+        if not dot_git.is_file():
+            return None
+        line = dot_git.read_text(encoding="utf-8", errors="replace").strip()
+        if not line.startswith("gitdir:"):
+            return None
+        git_dir = (root / line[len("gitdir:") :].strip()).resolve()
+        common = git_dir / "commondir"
+        if common.is_file():
+            git_dir = (git_dir / common.read_text(encoding="utf-8", errors="replace").strip()).resolve()
+        return git_dir
+    except OSError:
+        return None
+
+
+def stable_repo_name(root: Path) -> str:
+    """
+    The repository's name from its `origin` remote URL, or the checkout folder's name without one.
+
+    Generated names (Kubernetes app and container names, deploy project IDs) come from it, so they
+    stay the same in every clone, whatever its folder is called.
+    """
+    git_dir = _git_dir(root)
+    if git_dir is not None:
+        parser = configparser.ConfigParser(strict=False, interpolation=None)
+        try:
+            parser.read(git_dir / "config", encoding="utf-8")
+            url = parser.get('remote "origin"', "url", fallback="").strip()
+        except (configparser.Error, OSError, UnicodeDecodeError):
+            url = ""
+        name = url.rstrip("/").replace(":", "/").rsplit("/", 1)[-1]
+        name = name.removesuffix(".git")
+        if name and name not in (".", ".."):
+            return name
+    return root.name
+
+
 def analyze_repository(root_dir: str | Path) -> ProjectContext:
     """
     Scans and analyzes repository, producing the ProjectContext IR.
@@ -65,7 +108,7 @@ def analyze_repository(root_dir: str | Path) -> ProjectContext:
     root_path = Path(root_dir).resolve()
     indexer = RepoIndexer(root_path)
 
-    repo_name = root_path.name
+    repo_name = stable_repo_name(root_path)
     context = ProjectContext(
         repo_name=repo_name,
         repo_root=str(root_path),

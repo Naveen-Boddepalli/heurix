@@ -149,6 +149,7 @@ def test_regenerate_removes_stale_duplicate_services(tmp_path: Path):
     _write(
         tmp_path,
         ".github/workflows/ci.yml",
+        "# Synthesized deterministically by Heurix (hx)\n"
         "name: CI\non: [push]\njobs:\n  test:\n    runs-on: ubuntu-latest\n    services:\n"
         "      postgres:\n        image: postgres:16-alpine\n        ports: ['5432:5432']\n"
         "      db:\n        image: postgres:16\n        ports: ['5432:5432']\n"

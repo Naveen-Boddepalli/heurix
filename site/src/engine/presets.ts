@@ -85,7 +85,8 @@ paths_ignore = ["docs/**", "**/*.md"]
 # python = "3.13"`,
       },
     ],
-    existingCiForMerge: `name: CI
+    existingCiForMerge: `# Synthesized deterministically by Heurix (hx)
+name: CI
 on:
   push:
     branches: [main]
@@ -93,7 +94,8 @@ jobs:
   test:
     runs-on: self-hosted # @heurix:preserve
     steps:
-      - uses: actions/checkout@v4
+      - name: Checkout repository
+        uses: actions/checkout@v4
       - name: Set up Python 3.11
         uses: actions/setup-python@v5
         with:
@@ -172,7 +174,8 @@ jobs:
 }`,
       },
     ],
-    existingCiForMerge: `name: CI
+    existingCiForMerge: `# Synthesized deterministically by Heurix (hx)
+name: CI
 on:
   push:
     branches: [main]
@@ -234,7 +237,8 @@ EXPOSE 8080
 CMD ["edge-router"]`,
       },
     ],
-    existingCiForMerge: `name: CI
+    existingCiForMerge: `# Synthesized deterministically by Heurix (hx)
+name: CI
 on:
   push:
     branches: [main]

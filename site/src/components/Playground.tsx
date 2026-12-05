@@ -153,7 +153,7 @@ export function Playground() {
 
   const existingCiSample =
     currentPreset.existingCiForMerge ??
-    `name: CI\non:\n  push:\n    branches: [main]\njobs:\n  test:\n    runs-on: ubuntu-latest\n    steps:\n      - uses: actions/checkout@v4\n      # @heurix:preserve\n      - name: Custom security & SBOM upload\n        run: ./scripts/upload-sbom.sh\n  slack_notify:\n    needs: test\n    if: failure()\n    runs-on: ubuntu-latest\n    steps:\n      - uses: slackapi/slack-github-action@v1`;
+    `# Synthesized deterministically by Heurix (hx)\nname: CI\non:\n  push:\n    branches: [main]\njobs:\n  test:\n    runs-on: ubuntu-latest\n    steps:\n      - name: Checkout repository\n        uses: actions/checkout@v4\n      # @heurix:preserve\n      - name: Custom security & SBOM upload\n        run: ./scripts/upload-sbom.sh\n  slack_notify:\n    needs: test\n    if: failure()\n    runs-on: ubuntu-latest\n    steps:\n      - uses: slackapi/slack-github-action@v1`;
 
   const mergeResult = useMemo(
     () =>
@@ -689,12 +689,19 @@ export function Playground() {
                     </div>
                     <div className="merge-report-col">
                       <h3 className="merge-report-title is-ok">
-                        Kept by <code>@heurix:preserve</code>{' '}
+                        Kept as you wrote them{' '}
                         <span className="count-pill">
-                          {mergeResult.keptKeys.length + (existingCiSample.match(/^\s*# @heurix:preserve/gm)?.length ?? 0)}
+                          {mergeResult.keptJobs.length +
+                            mergeResult.keptKeys.length +
+                            (existingCiSample.match(/^\s*# @heurix:preserve/gm)?.length ?? 0)}
                         </span>
                       </h3>
                       <ul>
+                        {mergeResult.keptJobs.map((j) => (
+                          <li key={j}>
+                            <code>{j.split(' ')[0]}</code> <span className="muted">{j.slice(j.indexOf(' ') + 1)}</span>
+                          </li>
+                        ))}
                         {mergeResult.keptKeys.map((k) => (
                           <li key={k}>
                             <code>{k}</code> <span className="muted">(key-level)</span>
@@ -705,7 +712,9 @@ export function Playground() {
                             step <code>{m.split('- name: ')[1]}</code>
                           </li>
                         ))}
-                        {mergeResult.keptKeys.length === 0 && !/^\s*# @heurix:preserve/m.test(existingCiSample) && (
+                        {mergeResult.keptJobs.length === 0 &&
+                          mergeResult.keptKeys.length === 0 &&
+                          !/^\s*# @heurix:preserve/m.test(existingCiSample) && (
                           <li className="muted">No preserve markers in this workflow.</li>
                         )}
                       </ul>

@@ -84,7 +84,7 @@ include_k8s = true
 
 ### CI path filters
 
-By default, monorepos get a `paths:` filter covering root files, `.github/workflows/**`, and each package, and single-package repos run CI on every change. You can control this in `[ci]`:
+By default, a new workflow for a monorepo without a root package gets a `paths:` filter covering root files, `.github/workflows/**`, and each package; other repos run CI on every change. An existing `ci.yml` keeps its triggers as you wrote them. You can control this in `[ci]`:
 
 ```toml
 [ci]
@@ -124,7 +124,7 @@ Each `uses: actions/checkout@v7` becomes `uses: actions/checkout@<sha>  # v7`, a
 
 ## Preserving custom YAML edits
 
-Whenever Heurix updates an existing `.github/workflows/ci.yml`, it uses `ruamel.yaml` round-trip AST merging rather than overwriting the file. Custom jobs (such as Slack notifications or deployment hooks) and any step marked with `# @heurix:preserve` are left untouched:
+Whenever Heurix updates an existing `.github/workflows/ci.yml`, it uses `ruamel.yaml` round-trip AST merging rather than overwriting the file. It changes only jobs it generated: your own jobs (Slack notifications, deployment hooks, or a hand-written `test` job, next to which Heurix adds `heurix-test`) and any step marked with `# @heurix:preserve` are left untouched:
 
 ```yaml
       - name: Notify team on failure # @heurix:preserve

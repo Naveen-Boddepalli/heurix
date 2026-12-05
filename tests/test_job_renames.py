@@ -169,7 +169,8 @@ jobs:
     merger = SmartMerger()
     doc = YAML(typ="safe").load(merger.merge_yaml(existing, new))
 
-    assert list(doc["jobs"]) == ["test", "test-node"]
+    # The renamed job takes the place of the job it was generated as.
+    assert list(doc["jobs"]) == ["test-node", "test"]
     assert merger.retired == ["jobs.test-python: renamed to jobs.test (your changes to it are carried over)"]
 
 
@@ -195,5 +196,6 @@ jobs:
     merger = SmartMerger()
     doc = YAML(typ="safe").load(merger.merge_yaml(existing, new))
 
-    assert list(doc["jobs"]) == ["test-node", "test"]
+    # Existing jobs keep their places; a new generated job goes after them.
+    assert list(doc["jobs"]) == ["test", "test-node"]
     assert merger.retired == []

@@ -1215,14 +1215,12 @@ function detectCloud(indexer: VirtualRepoIndexer, context: ProjectContext): void
   }
 }
 
-function resolvePathFilters(
-  context: ProjectContext,
-  policy: HeurixPolicy
-): { paths: string[] | null; pathsIgnore: string[] | null } {
-  let paths: string[] | null =
-    context.is_monorepo && context.monorepo_packages.length > 0 ? ['**'] : null;
+function resolvePathFilters(policy: HeurixPolicy): { paths: string[] | null; pathsIgnore: string[] | null } {
+  // The playground generates one root job, which tests the whole tree, so there is no inferred
+  // filter (hx generate filters only per-package jobs, and never with a no-op `**`).
+  let paths: string[] | null = null;
   let pathsIgnore: string[] | null = null;
-  // Explicit [ci].paths / [ci].paths_ignore policy wins over the inferred filter.
+  // Explicit [ci].paths / [ci].paths_ignore policy wins.
   if (policy.paths !== null) paths = policy.paths.length > 0 ? [...policy.paths] : null;
   if (policy.pathsIgnore.length > 0) {
     if (paths) {
@@ -1244,7 +1242,7 @@ const CHECKOUT_STEP = [
 ];
 
 function synthesizeGitHubActions(context: ProjectContext, policy: HeurixPolicy): string {
-  const { paths, pathsIgnore } = resolvePathFilters(context, policy);
+  const { paths, pathsIgnore } = resolvePathFilters(policy);
   const filterLines: string[] = [];
   if (paths) filterLines.push('    paths:', ...paths.map((p) => `      - ${yamlScalar(p)}`));
   if (pathsIgnore) filterLines.push('    paths-ignore:', ...pathsIgnore.map((p) => `      - ${yamlScalar(p)}`));
@@ -1839,6 +1837,35 @@ export interface MergeSimulation {
   replaced: string[];
   /** Keys kept because their line ends with `# @heurix:preserve`. */
   keptKeys: string[];
+  /** Hand-written jobs whose ID Heurix generates, kept as they are (Heurix's job becomes heurix-<id>). */
+  keptJobs: string[];
+}
+
+const HEURIX_HEADER_RE = /synthesized deterministically by heurix/i;
+
+/** The lines of job `id` (its key line through its last line), or null. */
+function jobBlock(lines: string[], id: string): { start: number; end: number } | null {
+  const start = lines.findIndex((l) => l === `  ${id}:` || l.startsWith(`  ${id}: `));
+  if (start === -1) return null;
+  let end = start + 1;
+  while (end < lines.length && !/^  [a-zA-Z0-9_-]+:/.test(lines[end]) && !/^\S/.test(lines[end])) end += 1;
+  return { start, end };
+}
+
+/**
+ * Whether Heurix wrote an existing job (mirrors `_written_by_heurix` in core/merger.py): the file
+ * starts with Heurix's header comment, or the job has the `Checkout repository` step and a step
+ * named after what it does (`Run tests (python)`, `Lint code (node)`, `Deploy to Vercel ...`).
+ */
+function writtenByHeurix(existingCi: string, block: string): boolean {
+  const leading = existingCi.split('\n').filter((l) => l.trim()).findIndex((l) => !l.trim().startsWith('#'));
+  const header = existingCi
+    .split('\n')
+    .filter((l) => l.trim())
+    .slice(0, leading === -1 ? undefined : leading);
+  if (header.some((l) => HEURIX_HEADER_RE.test(l))) return true;
+  if (!/- name: Checkout repository\n\s+uses: actions\/checkout/i.test(block)) return false;
+  return /name: (?:(?:Run (?:E2E )?tests|Lint code|Build) \(.+\)|Deploy to (?:Netlify|Vercel|Firebase))/i.test(block);
 }
 
 const PRESERVE_RE = /#\s*@(heurix|autoyaml):preserve/;
@@ -1863,6 +1890,13 @@ function stepRunsByName(yaml: string): Map<string, string> {
 
 export function simulateSmartMerge(existingCi: string, newCi: string): MergeSimulation {
   const lines = existingCi.split('\n');
+  const testBlock = jobBlock(lines, 'test');
+  if (testBlock && /^  test:/m.test(newCi)) {
+    const block = lines.slice(testBlock.start, testBlock.end).join('\n');
+    if (!writtenByHeurix(existingCi, block) && !/# @heurix:preserve/.test(lines[testBlock.start - 1] ?? '')) {
+      return keepHandWrittenTestJob(existingCi, newCi);
+    }
+  }
   const preservedBlocks: string[] = [];
   const keptKeys: string[] = [];
   const replaced: string[] = [];
@@ -1940,7 +1974,38 @@ export function simulateSmartMerge(existingCi: string, newCi: string): MergeSimu
     merged += '\n' + job;
   }
 
-  return { merged: merged + '\n', replaced, keptKeys };
+  return { merged: merged + '\n', replaced, keptKeys, keptJobs: [] };
+}
+
+/**
+ * The existing `test` job is the user's: keep the existing file as it is and append Heurix's jobs,
+ * with `test` renamed to `heurix-test` (and `needs:` following it), as `hx generate` does.
+ */
+function keepHandWrittenTestJob(existingCi: string, newCi: string): MergeSimulation {
+  const existingJobs = new Set(
+    [...existingCi.matchAll(/^  ([a-zA-Z0-9_-]+):/gm)].map((m) => m[1])
+  );
+  const newLines = newCi.trimEnd().split('\n');
+  const jobsIdx = newLines.findIndex((l) => /^jobs:\s*$/.test(l));
+  const appended: string[] = [];
+  let skipping = false;
+  for (const line of newLines.slice(jobsIdx + 1)) {
+    const job = line.match(/^  ([a-zA-Z0-9_-]+):/);
+    if (job) skipping = job[1] !== 'test' && existingJobs.has(job[1]);
+    if (skipping) continue;
+    appended.push(
+      line
+        .replace(/^  test:/, '  heurix-test:')
+        .replace(/^(    needs: )test$/, '$1heurix-test')
+        .replace(/^(      - )test$/, '$1heurix-test')
+    );
+  }
+  return {
+    merged: `${existingCi.trimEnd()}\n${appended.join('\n')}\n`,
+    replaced: [],
+    keptKeys: [],
+    keptJobs: ["jobs.test (Heurix didn't generate it; Heurix's job is added as jobs.heurix-test)"],
+  };
 }
 
 /** Find services in one job that bind the same host port (mirrors core/drift.py). */

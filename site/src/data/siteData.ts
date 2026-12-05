@@ -205,7 +205,7 @@ export const POLICY_KEYS: PolicyKey[] = [
   { section: '[engine]', key: 'runner', example: '"ubuntu-24.04-arm"', desc: 'Default runs-on for generated jobs.' },
   { section: '[engine]', key: 'non_destructive', example: 'true', desc: 'Smart-merge into existing files instead of overwriting.' },
   { section: '[ci]', key: 'paths_ignore', example: '["docs/**", "**/*.md"]', desc: 'Skip CI on push / pull_request when only matching files change.', isNew: true },
-  { section: '[ci]', key: 'paths', example: '["src/**", "tests/**"]', desc: 'Run CI only for these files. Replaces the inferred monorepo filter; ignores fold in as !pattern.', isNew: true },
+  { section: '[ci]', key: 'paths', example: '["src/**", "tests/**"]', desc: 'Run CI only for these files. Replaces the inferred monorepo filter and an existing workflow\'s filters; ignores fold in as !pattern.', isNew: true },
   { section: '[ci]', key: 'include_k8s', example: 'false', desc: 'Generate (and have hx check verify) k8s/ manifests.' },
   { section: '[ci]', key: 'include_dependabot', example: 'true', desc: 'Generate .github/dependabot.yml.' },
   { section: '[ci]', key: 'action_shas', example: '{ "actions/checkout" = "<sha>" }', desc: 'Pin actions to 40-char commit SHAs.' },

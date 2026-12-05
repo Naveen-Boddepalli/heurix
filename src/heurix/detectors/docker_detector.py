@@ -98,7 +98,9 @@ class DockerDetector(BaseDetector):
         dockerfiles = indexer.find_by_name("Dockerfile") + [
             f for f in indexer.find_files("Dockerfile*") if "/" not in f
         ]
-        for df_name in set(dockerfiles):
+        # Root Dockerfiles first, then by depth and path: the first container with a port is the
+        # app's (Kubernetes uses it), and a set's order changes from run to run.
+        for df_name in sorted(set(dockerfiles), key=lambda path: (path.count("/"), path)):
             content = indexer.read_text(df_name)
             if not content:
                 continue

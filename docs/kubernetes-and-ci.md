@@ -24,3 +24,5 @@ When a `Dockerfile` or supported web framework (`FastAPI`, `Streamlit`, `Next.js
 - `k8s/ingress.yaml`: `networking.k8s.io/v1` Ingress with `ingressClassName: nginx`.
 - `k8s/kind-config.yaml`: Local Kubernetes in Docker cluster configuration with port mappings.
 - `k8s/configmap.yaml`: Synthesized whenever non-sensitive environment defaults are extracted from `.env.example` / `.env.template`.
+
+The app, container, Service and Ingress names come from the repository name in the `origin` remote URL (the checkout folder's name when there is no remote), so every clone generates the same manifests. When the repository has several Dockerfiles, the port comes from the root one first.

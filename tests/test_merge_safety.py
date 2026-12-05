@@ -864,3 +864,20 @@ jobs:
     merged = merger.merge_yaml(existing, new)
     assert merged == existing.replace("runs-on: ubuntu-22.04", "runs-on: ubuntu-latest")
     assert merger.merge_yaml(merged, new) == merged
+
+
+def test_check_applies_job_policy_to_heurix_job_not_the_hand_written_one(tmp_path: Path):
+    policy = '[ci.runners]\ntest = "ubuntu-24.04"\n\n[[ci.steps.pre_test]]\nname = "Warm cache"\nrun = "echo warm"\n'
+    repo = _write(
+        tmp_path / "express",
+        {**NODE_REPO, ".github/workflows/ci.yml": EXPRESS_CI, ".heurix.toml": policy},
+    )
+    _generate(repo)
+    jobs = _jobs(_ci(repo))
+    assert jobs["heurix-test"]["runs-on"] == "ubuntu-24.04"
+    assert any(s.get("name") == "Warm cache" for s in jobs["heurix-test"]["steps"])
+    assert not any(s.get("name") == "Warm cache" for s in jobs["test"]["steps"])
+
+    res = runner.invoke(app, ["check", "--path", str(repo)])
+    assert res.exit_code == 0, res.stdout
+    assert "Zero Drift Detected" in res.stdout

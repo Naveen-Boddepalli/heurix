@@ -16,6 +16,7 @@ from ruamel.yaml import YAML
 
 from heurix.core.context import ProjectContext
 from heurix.core.lockfile import LOCK_COMMAND, LOCKFILE_PATH, LockfileError, load_lockfile, workflow_action_refs
+from heurix.core.merger import CONFLICT_JOB_PREFIX
 from heurix.core.policy import HeurixPolicy, StepPolicy, normalize_service_name
 
 _MATRIX_REF_RE = re.compile(r"\bmatrix\.([A-Za-z0-9_-]+)\b")
@@ -26,6 +27,24 @@ _E2E_JOB_SUFFIX_RE = re.compile(r"-e2e-\d+$")
 _SHELL_WRAPPERS = frozenset({"sudo", "env", "time", "command", "nohup", "corepack", "npx", "bunx"})
 _SHELL_KEYWORDS = frozenset({"then", "do", "else", "elif", "!"})
 _KNOWN_PM_COMMANDS = frozenset({"uv", "pnpm", "poetry", "bun", "yarn", "npm", "pip"})
+
+
+def _generated_job_roles(job_ids: Sequence[str]) -> dict[str, str]:
+    """
+    Map each workflow job ID to the generated job ID whose role it plays.
+
+    When a hand-written job already used an ID, `hx generate` added Heurix's job as
+    `heurix-<id>`: that job plays `<id>`, and the hand-written one is left out, so policy checks
+    for `<id>` (runner, injected steps, OS matrix) apply to Heurix's job, not the user's.
+    """
+    present = set(job_ids)
+    roles: dict[str, str] = {}
+    for jid in job_ids:
+        if jid.startswith(CONFLICT_JOB_PREFIX):
+            roles[jid] = jid[len(CONFLICT_JOB_PREFIX) :]
+        elif f"{CONFLICT_JOB_PREFIX}{jid}" not in present:
+            roles[jid] = jid
+    return roles
 
 
 def _is_e2e_job_id(job_id: str) -> bool:
@@ -786,10 +805,14 @@ class DriftDetector:
             dedup_os = [
                 o for o in dict.fromkeys(_normalize_version(item) for item in getattr(context, "matrix_os", [])) if o
             ]
+            roles = _generated_job_roles([*ast_info.job_runs_on, *ast_info.job_steps])
             test_job_ids = [
-                jid for jid in ast_info.job_runs_on if jid == "test" or jid.startswith("test-") or _is_e2e_job_id(jid)
+                jid
+                for jid in ast_info.job_runs_on
+                if jid in roles
+                and (roles[jid] == "test" or roles[jid].startswith("test-") or _is_e2e_job_id(roles[jid]))
             ]
-            unoverridden_test_jobs = [jid for jid in test_job_ids if jid not in runner_overrides]
+            unoverridden_test_jobs = [jid for jid in test_job_ids if roles[jid] not in runner_overrides]
             if len(dedup_os) > 1:
                 if test_job_ids:
                     if unoverridden_test_jobs:
@@ -805,7 +828,9 @@ class DriftDetector:
                                         recommendation="Run 'hx generate' to update workflow OS build matrix.",
                                     )
                                 )
-                elif not ast_info.job_runs_on or any(jid not in runner_overrides for jid in ast_info.job_runs_on):
+                elif not ast_info.job_runs_on or any(
+                    roles.get(jid, jid) not in runner_overrides for jid in ast_info.job_runs_on
+                ):
                     for os_name in dedup_os:
                         if os_name not in ast_info.runs_on_oses:
                             findings.append(
@@ -818,7 +843,9 @@ class DriftDetector:
                             )
 
             # 2b. Check explicit per-job runner overrides ([ci.runners] and [jobs.<id>].runner)
-            for job_id, expected_runner in runner_overrides.items():
+            job_for_role = {role: jid for jid, role in roles.items() if jid in ast_info.job_runs_on}
+            for role_id, expected_runner in runner_overrides.items():
+                job_id = job_for_role.get(role_id, "")
                 if job_id in ast_info.job_runs_on:
                     if ast_info.job_runs_on[job_id] != {expected_runner}:
                         found_runners = ", ".join(sorted(ast_info.job_runs_on[job_id])) or "<missing>"
@@ -836,8 +863,11 @@ class DriftDetector:
 
             # 2c. Check policy-injected workflow steps (pre_test, post_test, pre_steps, post_steps)
             for job_id, actual_steps in ast_info.job_steps.items():
-                job_policy = policy.jobs.get(job_id)
-                is_unit_test_job = job_id == "test" or (job_id.startswith("test-") and not _is_e2e_job_id(job_id))
+                role = roles.get(job_id)
+                if role is None:
+                    continue
+                job_policy = policy.jobs.get(role)
+                is_unit_test_job = role == "test" or (role.startswith("test-") and not _is_e2e_job_id(role))
                 if is_unit_test_job:
                     expected_steps: list[StepPolicy] = [
                         *policy.ci.steps.pre_test,

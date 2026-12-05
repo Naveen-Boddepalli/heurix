@@ -12,7 +12,24 @@ import subprocess
 import sys
 from pathlib import Path
 
+from ruamel.yaml import YAML
+from typer.testing import CliRunner
+
+from heurix.cli import app
+from heurix.core.paths import existing_variant
 from heurix.detectors import analyze_repository, stable_repo_name
+
+runner = CliRunner()
+PYTHON_REPO = {
+    "requirements.txt": "pytest\n",
+    "test_app.py": "def test_ok():\n    assert True\n",
+}
+
+
+def _generate(repo: Path, *extra: str) -> str:
+    res = runner.invoke(app, ["generate", "--path", str(repo), "--yes", "--no-explain", "--no-k8s", *extra])
+    assert res.exit_code == 0, res.stdout
+    return res.stdout
 
 
 def _write(root: Path, files: dict[str, str]) -> Path:
@@ -110,3 +127,71 @@ def test_kubernetes_names_match_in_clones_with_different_folder_names(tmp_path: 
         outputs.append(KubernetesSynthesizer().synthesize(analyze_repository(repo)))
     assert outputs[0] == outputs[1]
     assert any("name: datasette\n" in content for content in outputs[0].values())
+
+
+# ---------------------------------------------------------------------------
+# B5: `CI.yml` / `ci.yaml` are the same workflow on every file system
+# ---------------------------------------------------------------------------
+
+
+def test_existing_variant_matches_case_and_yaml_extension(tmp_path: Path):
+    _write(tmp_path, {".github/workflows/CI.yml": "x", ".github/dependabot.yaml": "x", "k8s/Deployment.YAML": "x"})
+    assert existing_variant(tmp_path, ".github/workflows/ci.yml") == ".github/workflows/CI.yml"
+    assert existing_variant(tmp_path, ".github/dependabot.yml") == ".github/dependabot.yaml"
+    assert existing_variant(tmp_path, "k8s/deployment.yaml") == "k8s/Deployment.YAML"
+    assert existing_variant(tmp_path, "k8s/service.yaml") == "k8s/service.yaml"
+    assert existing_variant(tmp_path, "missing/dir/file.yml") == "missing/dir/file.yml"
+
+
+def test_existing_variant_prefers_the_exact_name_then_the_same_extension(tmp_path: Path):
+    _write(tmp_path, {"two/CI.yaml": "x", "two/Ci.yml": "x", "dir/ci.yml/placeholder": "x"})
+    assert existing_variant(tmp_path, "two/ci.yml") == "two/Ci.yml"
+    assert existing_variant(tmp_path, "dir/CI.yml") == "dir/CI.yml"  # a directory isn't a match
+    if _case_sensitive(tmp_path):
+        _write(tmp_path, {"wf/ci.yml": "x", "wf/CI.yml": "x"})
+        assert existing_variant(tmp_path, "wf/ci.yml") == "wf/ci.yml"
+
+
+def _case_sensitive(root: Path) -> bool:
+    probe = root / "CaseProbe"
+    probe.write_text("", encoding="utf-8")
+    try:
+        return not (root / "caseprobe").exists()
+    finally:
+        probe.unlink()
+
+
+def test_generate_merges_into_an_existing_upper_case_workflow(tmp_path: Path):
+    repo = _write(
+        tmp_path / "repo",
+        {
+            **PYTHON_REPO,
+            ".github/workflows/CI.yml": (
+                "name: CI\non: [push]\njobs:\n  docs:\n    runs-on: ubuntu-latest\n    steps:\n      - run: make docs\n"
+            ),
+        },
+    )
+    out = _generate(repo)
+    assert sorted(os.listdir(repo / ".github" / "workflows")) == ["CI.yml"]
+    doc = YAML(typ="safe").load((repo / ".github/workflows/CI.yml").read_text(encoding="utf-8"))
+    assert set(doc["jobs"]) == {"docs", "test"}
+    assert "CI.yml" in out
+
+    res = runner.invoke(app, ["check", "--path", str(repo)])
+    assert res.exit_code == 0, res.stdout
+    assert "does not exist" not in res.stdout
+
+
+def test_generate_merges_into_an_existing_yaml_extension_workflow(tmp_path: Path):
+    repo = _write(
+        tmp_path / "repo",
+        {
+            **PYTHON_REPO,
+            ".github/workflows/ci.yaml": (
+                "name: CI\non: [push]\njobs:\n  docs:\n    runs-on: ubuntu-latest\n    steps:\n      - run: make docs\n"
+            ),
+        },
+    )
+    _generate(repo)
+    assert sorted(os.listdir(repo / ".github" / "workflows")) == ["ci.yaml"]
+    assert sorted(os.listdir(repo / ".github")) == ["dependabot.yml", "workflows"]

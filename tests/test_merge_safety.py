@@ -881,3 +881,27 @@ def test_check_applies_job_policy_to_heurix_job_not_the_hand_written_one(tmp_pat
     res = runner.invoke(app, ["check", "--path", str(repo)])
     assert res.exit_code == 0, res.stdout
     assert "Zero Drift Detected" in res.stdout
+
+
+def test_expression_matrix_is_kept_and_changed_strategy_keys_are_listed():
+    job = """jobs:
+  test:
+    runs-on: ubuntu-latest
+    strategy:
+{strategy}
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v7
+      - name: Run tests (node)
+        run: npm test
+"""
+    generated = "      fail-fast: false\n      matrix:\n        node-version: ['20', '22']"
+    dynamic = "      matrix: ${{ fromJSON(needs.plan.outputs.matrix) }}"
+    doc, merger, _ = _merge(HEADER + job.format(strategy=dynamic), HEADER + job.format(strategy=generated))
+    assert doc["jobs"]["test"]["strategy"] == {"matrix": "${{ fromJSON(needs.plan.outputs.matrix) }}"}
+    assert merger.replaced == []
+
+    fail_fast = "      fail-fast: true\n      matrix:\n        node-version: ['20', '22']"
+    doc, merger, _ = _merge(HEADER + job.format(strategy=fail_fast), HEADER + job.format(strategy=generated))
+    assert doc["jobs"]["test"]["strategy"]["fail-fast"] is False
+    assert merger.replaced == ["jobs.test.strategy.fail-fast: 'true' -> 'false'"]

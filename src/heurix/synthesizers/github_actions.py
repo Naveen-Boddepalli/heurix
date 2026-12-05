@@ -1260,7 +1260,9 @@ class GitHubActionsSynthesizer(BaseSynthesizer):
             )
             # Root files (lockfiles, workspace manifests, turbo.json) and the workflow
             # itself affect every package, so changes to them must still trigger CI.
-            path_filters = ["**"] if (has_root_unit or not sub_paths) else ["*", ".github/workflows/**", *sub_paths]
+            # A job for the root package tests the whole tree, so there is nothing to filter.
+            if sub_paths and not has_root_unit:
+                path_filters = ["*", ".github/workflows/**", *sub_paths]
 
         # Explicit [ci].paths / [ci].paths_ignore policy wins over the inferred filter.
         path_ignore_filters: list[str] | None = None

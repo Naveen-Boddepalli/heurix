@@ -565,31 +565,21 @@ class SmartMerger:
         if "name" in new and "name" not in result:
             result["name"] = new["name"]
 
-        # Synchronize monorepo path filters on mapping-style push/pull_request triggers
+        # An existing `on:` block is kept as written. Only `[ci].paths` / `paths_ignore` in
+        # `.heurix.toml` change its path filters: an inferred monorepo filter would stop the
+        # workflow's other jobs from running for changes outside the packages Heurix found.
         existing_on = result.get("on")
         new_on = new.get("on")
-        if isinstance(existing_on, (dict, CommentedMap)) and isinstance(new_on, (dict, CommentedMap)):
+        if (
+            self.authoritative_trigger_paths
+            and isinstance(existing_on, (dict, CommentedMap))
+            and isinstance(new_on, (dict, CommentedMap))
+        ):
             for trigger in ("push", "pull_request"):
                 ex_trigger = existing_on.get(trigger)
                 new_trigger = new_on.get(trigger)
-                if (
-                    self.authoritative_trigger_paths
-                    and isinstance(ex_trigger, (dict, CommentedMap))
-                    and isinstance(new_trigger, (dict, CommentedMap))
-                ):
+                if isinstance(ex_trigger, (dict, CommentedMap)) and isinstance(new_trigger, (dict, CommentedMap)):
                     self._sync_policy_trigger_paths(str(trigger), ex_trigger, new_trigger)
-                elif (
-                    isinstance(ex_trigger, (dict, CommentedMap))
-                    and isinstance(new_trigger, (dict, CommentedMap))
-                    and "paths" in new_trigger
-                ):
-                    existing_paths = ex_trigger.get("paths")
-                    if (
-                        "paths" not in ex_trigger
-                        or existing_paths is None
-                        or (isinstance(existing_paths, (list, CommentedSeq)) and list(existing_paths) == ["**"])
-                    ):
-                        ex_trigger["paths"] = new_trigger["paths"]
 
         if self.harden:
             for key in ("permissions", "concurrency"):

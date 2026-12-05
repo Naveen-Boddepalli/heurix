@@ -817,9 +817,10 @@ jobs:
     doc = YAML(typ="safe").load(merged)
 
     assert doc["on"]["push"]["branches"] == ["main"]
-    assert doc["on"]["push"]["paths"] == ["apps/web/**", "services/api/**"]
+    # Without `[ci].paths` the existing triggers are kept as written.
+    assert "paths" not in doc["on"]["push"]
     assert doc["on"]["pull_request"]["branches"] == ["main"]
-    assert doc["on"]["pull_request"]["paths"] == ["apps/web/**", "services/api/**"]
+    assert doc["on"]["pull_request"]["paths"] == ["**"]
 
     web_job = doc["jobs"]["test-apps-web"]
     assert web_job["timeout-minutes"] == 15

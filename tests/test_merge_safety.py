@@ -730,3 +730,137 @@ def test_generated_jobs_needing_a_renamed_job_follow_it():
     assert merger.kept == [
         "jobs.test: Heurix didn't generate it, so it is left alone; Heurix's job is added as jobs.heurix-test"
     ]
+
+
+# ---------------------------------------------------------------------------
+# B3: untouched parts of the file keep their layout, byte for byte
+# ---------------------------------------------------------------------------
+
+
+def test_detect_layout():
+    from heurix.core.merger import _detect_layout
+
+    heurix_style = "on:\n  push:\n    branches:\n      - main\njobs:\n  a:\n    steps:\n      - run: x\n"
+    assert _detect_layout(heurix_style) == (2, 4, 2, False)
+    flush = "---\non:\n  push:\n    branches:\n    - main\njobs:\n  a:\n    steps:\n    - run: x\n"
+    assert _detect_layout(flush) == (2, 2, 0, True)
+    wide = "jobs:\n    a:\n        steps:\n            -   run: x\n            -   run: y\n"
+    assert _detect_layout(wide) == (4, 8, 4, False)
+    # Lines inside a block scalar that look like keys don't count.
+    script = "jobs:\n  a:\n    steps:\n      - run: |\n          case $x in\n          a:\n          - b\n"
+    assert _detect_layout(script) == (2, 4, 2, False)
+    assert _detect_layout("") == (2, 4, 2, False)
+
+
+RIPGREP_STYLE = """---
+name: ci
+on:
+  pull_request:
+  push:
+    branches:
+    - master
+  schedule:
+  - cron: '00 01 * * *'
+
+# Drop write-all permissions on `schedule`.
+permissions:
+  # to fetch code (actions/checkout)
+  contents: read
+
+jobs:
+  rustfmt:
+    runs-on: ubuntu-latest
+    steps:
+    - name: Checkout repository
+      uses: actions/checkout@v4
+
+    - name: Check formatting
+      run: cargo fmt --all --check
+
+  # Docs must build without warnings.
+  docs: # keep this job
+    runs-on: ubuntu-latest
+    steps:
+    - uses: actions/checkout@v4
+    # build the docs
+    - run: cargo doc --no-deps
+
+  # The pinned build.
+  test:
+    runs-on: ${{ matrix.os }}
+    strategy:
+      matrix:
+        include:
+        - build: pinned
+          os: ubuntu-latest
+    steps:
+    - uses: actions/checkout@v4
+    - run: cargo test
+"""
+
+RUST_REPO = {
+    "Cargo.toml": '[package]\nname = "rg"\nversion = "0.1.0"\nedition = "2021"\n',
+    "Cargo.lock": "version = 3\n",
+    "src/main.rs": "fn main() {}\n",
+}
+
+
+def test_merge_keeps_the_files_own_layout_comments_and_blank_lines(tmp_path: Path):
+    repo = _write(tmp_path / "ripgrep", {**RUST_REPO, ".github/workflows/ci.yml": RIPGREP_STYLE})
+    _generate(repo)
+    merged = _ci(repo)
+    assert merged.startswith(RIPGREP_STYLE)
+    added = merged[len(RIPGREP_STYLE) :]
+    assert added.startswith("  heurix-test:\n")
+    assert "\n    steps:\n    - name: Checkout repository\n" in added
+
+    _generate(repo)
+    assert _ci(repo) == merged
+
+
+def test_comments_and_blank_lines_around_updated_jobs_and_steps_are_kept():
+    existing = (
+        HEADER
+        + """name: CI
+jobs:
+  lint:
+    runs-on: ubuntu-latest
+    steps:
+      - run: make lint
+
+  # The generated test job, with a note.
+  test: # runs on every push
+    runs-on: ubuntu-22.04
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v7
+
+      # Run the suite.
+      - name: Run tests (node)
+        run: npm test
+
+  # Deploys after the tests.
+  deploy:
+    needs: test
+    runs-on: ubuntu-latest
+    steps:
+      - run: make deploy
+"""
+    )
+    new = (
+        HEADER
+        + """name: CI
+jobs:
+  test:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v7
+      - name: Run tests (node)
+        run: npm test
+"""
+    )
+    merger = SmartMerger()
+    merged = merger.merge_yaml(existing, new)
+    assert merged == existing.replace("runs-on: ubuntu-22.04", "runs-on: ubuntu-latest")
+    assert merger.merge_yaml(merged, new) == merged

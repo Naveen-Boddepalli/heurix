@@ -7,13 +7,16 @@ from __future__ import annotations
 import io
 import json
 import re
+from collections import Counter
 from collections.abc import Iterable
 from itertools import pairwise
 from typing import Any
 
 from ruamel.yaml import YAML
 from ruamel.yaml.comments import CommentedMap, CommentedSeq
+from ruamel.yaml.error import CommentMark
 from ruamel.yaml.scalarstring import FoldedScalarString, LiteralScalarString
+from ruamel.yaml.tokens import CommentToken
 
 IDENTIFIER_KEYS = ("name", "package-ecosystem", "containerPort", "port", "id")
 PROBE_HANDLER_KEYS = frozenset({"httpGet", "tcpSocket", "exec", "grpc"})
@@ -49,15 +52,76 @@ def _comment_block_start(raw_lines: list[str], line_no: int, max_col: int) -> in
     return k + 1
 
 
-def _comment_block_texts(raw_lines: list[str], line_no: int, max_col: int) -> list[str]:
-    """Text of each full-line comment directly above `line_no` (no deeper than `max_col`), without '# '."""
-    texts: list[str] = []
-    for k in range(_comment_block_start(raw_lines, line_no, max_col), min(line_no, len(raw_lines))):
-        line = raw_lines[k]
-        if _is_comment_line(line):
-            text = line.strip()[1:]
-            texts.append(text[1:] if text.startswith(" ") else text)
-    return texts
+CommentBlock = list[tuple[int, str]]
+
+
+def _comment_block(raw_lines: list[str], line_no: int, max_col: int) -> CommentBlock:
+    """
+    The comment lines directly above `line_no` (no deeper than `max_col`) and the blank lines
+    around them, as (column, text) with text '' for a blank line. Empty when there is no comment.
+    """
+    block = [
+        (_line_indent(raw_lines[k]), raw_lines[k].strip()) if raw_lines[k].strip() else (0, "")
+        for k in range(_comment_block_start(raw_lines, line_no, max_col), min(line_no, len(raw_lines)))
+    ]
+    return block if any(text for _, text in block) else []
+
+
+def _attach_comment_block(container: Any, key: Any, block: CommentBlock) -> None:
+    """Write `block` above `key` exactly as it was: same columns, blank lines included."""
+    entry = container.ca.items.setdefault(key, [None, [], None, None])
+    if entry[1] is None:
+        entry[1] = []
+    entry[1].extend(CommentToken(f"{text}\n", CommentMark(col)) for col, text in block)
+
+
+_BLOCK_SCALAR_RE = re.compile(r":\s*[|>][-+0-9]*\s*(?:#.*)?$")
+_TRAILING_COMMENT_RE = re.compile(r"\s+#.*$")
+
+
+def _detect_layout(raw: str) -> tuple[int, int, int, bool]:
+    """
+    The file's own block layout: (mapping indent, sequence indent, dash offset, starts with `---`).
+
+    Indents are measured from each key that opens a nested block to its first child, and the
+    most common values win, so a merge writes the file back the way it was laid out: `steps:`
+    followed by `- run:` at the same column (`2, 2, 0`) or indented under it (`2, 4, 2`, Heurix's
+    own layout and the default). Lines inside `run: |` blocks are skipped.
+    """
+    lines = raw.splitlines()
+    content = [(i, line) for i, line in enumerate(lines) if line.strip() and not _is_comment_line(line)]
+    mapping: Counter[int] = Counter()
+    sequence: Counter[tuple[int, int]] = Counter()
+    explicit_start = bool(content) and content[0][1].rstrip() == "---"
+    skip_deeper_than: int | None = None
+    for pos, (_, line) in enumerate(content):
+        indent = _line_indent(line)
+        if skip_deeper_than is not None:
+            if indent > skip_deeper_than:
+                continue
+            skip_deeper_than = None
+        stripped = line.strip()
+        key_col = indent
+        if stripped.startswith("- "):
+            key_col = indent + len(stripped) - len(stripped[1:].lstrip())
+        if _BLOCK_SCALAR_RE.search(stripped):
+            skip_deeper_than = key_col
+            continue
+        if not _TRAILING_COMMENT_RE.sub("", stripped).endswith(":") or pos + 1 >= len(content):
+            continue
+        child = content[pos + 1][1]
+        child_indent = _line_indent(child)
+        child_stripped = child.strip()
+        if child_stripped.startswith("- ") or child_stripped == "-":
+            if child_indent >= key_col:
+                after_dash = len(child_stripped[1:]) - len(child_stripped[1:].lstrip())
+                offset = child_indent - key_col
+                sequence[(offset + 1 + max(after_dash, 1), offset)] += 1
+        elif child_indent > key_col:
+            mapping[child_indent - key_col] += 1
+    map_indent = mapping.most_common(1)[0][0] if mapping else 2
+    seq_indent, offset = sequence.most_common(1)[0][0] if sequence else (4, 2)
+    return map_indent, seq_indent, offset, explicit_start
 
 
 def _strip_parked_comments(node: Any, max_col: int) -> None:
@@ -583,9 +647,7 @@ class SmartMerger:
         # Multi-document YAML path
         if len(existing_docs) > 1 or len(new_docs) > 1:
             merged_docs = self._merge_multidoc(existing_docs, new_docs)
-            stream = io.StringIO()
-            self.yaml.dump_all(merged_docs, stream)
-            return stream.getvalue()
+            return self._dump(merged_docs, existing_content, multi=True)
 
         # Single-document YAML path
         existing_doc = existing_docs[0]
@@ -600,8 +662,22 @@ class SmartMerger:
         else:
             merged_doc = deep_merge_nodes(existing_doc, new_doc)
 
+        return self._dump(merged_doc, existing_content)
+
+    def _dump(self, data: Any, existing_content: str, multi: bool = False) -> str:
+        """Write merged YAML with the existing file's indentation and `---` start marker."""
+        mapping, sequence, offset, explicit_start = _detect_layout(existing_content)
+        self.yaml.indent(mapping=mapping, sequence=sequence, offset=offset)
+        self.yaml.explicit_start = explicit_start and not multi
         stream = io.StringIO()
-        self.yaml.dump(merged_doc, stream)
+        try:
+            if multi:
+                self.yaml.dump_all(data, stream)
+            else:
+                self.yaml.dump(data, stream)
+        finally:
+            self.yaml.indent(mapping=2, sequence=4, offset=2)
+            self.yaml.explicit_start = None
         return stream.getvalue()
 
     def _merge_multidoc(self, existing_docs: list[Any], new_docs: list[Any]) -> list[Any]:
@@ -717,21 +793,24 @@ class SmartMerger:
 
         self._redirect_needs(merged_jobs, {old: new for new, old in renamed.items()}, removed)
         sources = {job_id: sources.get(job_id, job_id) if job_id in new_jobs else job_id for job_id in merged_jobs}
+        ex_items = existing_jobs.ca.items if isinstance(existing_jobs, CommentedMap) else {}
         for job_id, source_id in sources.items():
             block = job_comments.get(source_id) if source_id is not None else None
             if block:
-                texts, col = block
-                merged_jobs.yaml_set_comment_before_after_key(job_id, before="\n".join(texts), indent=col)
-                # Comments just inside the job (above its first key) live in the parent's slot 3;
-                # carry them over, or the new entry hides them.
-                ex_entry = existing_jobs.ca.items.get(source_id) if isinstance(existing_jobs, CommentedMap) else None
-                if ex_entry and len(ex_entry) > 3 and ex_entry[3]:
-                    merged_jobs.ca.items[job_id][3] = ex_entry[3]
+                _attach_comment_block(merged_jobs, job_id, block)
+            # The comment at the end of the job's key line (slot 2) and comments just inside the
+            # job, above its first key (slot 3), belong to the parent; carry them over too.
+            ex_entry = ex_items.get(source_id) if source_id is not None else None
+            if ex_entry:
+                entry = merged_jobs.ca.items.setdefault(job_id, [None, [], None, None])
+                for slot in (2, 3):
+                    if len(ex_entry) > slot and ex_entry[slot] and not entry[slot]:
+                        entry[slot] = ex_entry[slot]
         result["jobs"] = merged_jobs
         return result
 
     @staticmethod
-    def _take_job_comments(jobs: Any, raw_lines: list[str]) -> dict[Any, tuple[list[str], int]]:
+    def _take_job_comments(jobs: Any, raw_lines: list[str]) -> dict[Any, CommentBlock]:
         """
         Comment block above each job key after the first, keyed by job id, with the key's column.
 
@@ -743,16 +822,16 @@ class SmartMerger:
         if lc is None or not raw_lines or not isinstance(jobs, CommentedMap) or len(jobs) < 2:
             return {}
         job_ids = list(jobs.keys())
-        comments: dict[Any, tuple[list[str], int]] = {}
+        comments: dict[Any, CommentBlock] = {}
         for prev_id, job_id in pairwise(job_ids):
             try:
                 line_no, col = lc.key(job_id)
             except Exception:
                 continue
-            texts = _comment_block_texts(raw_lines, line_no, col)
-            if texts:
+            block = _comment_block(raw_lines, line_no, col)
+            if block:
                 _strip_parked_comments(jobs[prev_id], col)
-                comments[job_id] = (texts, col)
+                comments[job_id] = block
         return comments
 
     @staticmethod
@@ -1493,15 +1572,15 @@ class SmartMerger:
         preserve_comment_indices: list[int] = []
         # Comments written above each step (after the first, whose comments sit on the `steps:` key).
         # ruamel parks them at the tail of the previous step; they are moved back to their step below.
-        step_comments: dict[int, tuple[list[str], int]] = {}
+        step_comments: dict[int, tuple[CommentBlock, int]] = {}
         step_positions = self._step_positions(existing_seq) if existing_steps else None
         if step_positions is not None:
             for k in range(1, len(step_positions)):
                 line_no, content_col = step_positions[k]
-                texts = _comment_block_texts(raw_lines, line_no, content_col)
-                if texts:
-                    step_comments[k] = (texts, content_col)
-        comment_at: dict[int, list[str]] = {}
+                block = _comment_block(raw_lines, line_no, content_col)
+                if block:
+                    step_comments[k] = (block, content_col)
+        comment_at: dict[int, CommentBlock] = {}
 
         def _append_existing(ex_idx: int) -> None:
             step = existing_steps[ex_idx]
@@ -1551,8 +1630,8 @@ class SmartMerger:
                 dash_col = 0
         for pos in preserve_comment_indices:
             final_steps.yaml_set_comment_before_after_key(pos, before="@heurix:preserve", indent=dash_col)
-        for pos, texts in comment_at.items():
-            final_steps.yaml_set_comment_before_after_key(pos, before="\n".join(texts), indent=dash_col)
+        for pos, block in comment_at.items():
+            _attach_comment_block(final_steps, pos, block)
 
         merged_job["steps"] = final_steps
         return merged_job

@@ -39,3 +39,6 @@ site/src/data/generatedDocs.json
 
 # AI / GSD Planning Workspace
 .planning/
+
+# Claude Code local config
+.claude/

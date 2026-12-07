@@ -219,7 +219,7 @@ hx init
 
 Supported `.heurix.toml` sections:
 - `[engine]`: `runner` (e.g., `"ubuntu-latest"`), `non_destructive` (`true` / `false`)
-- `[ci]`: `include_dependabot`, `include_k8s`, `include_deploy`, `default_branch` (when set, the only trigger branch; unset, `main` and `master`), `pin_actions` (applies `action_shas`; run `hx pin` to pin every action), `action_shas` (40-char commit SHA mapping), `paths` / `paths_ignore` (trigger path filters for `push` and `pull_request`)
+- `[ci]`: `include_dependabot`, `include_k8s`, `include_deploy`, `default_branch` (when set, the only trigger branch; unset, `main` and `master`), `pin_actions` (applies `action_shas`; run `hx pin` to pin every action), `action_shas` (40-char commit SHA mapping), `paths` / `paths_ignore` (trigger path filters for `push` and `pull_request`), `workflow` (the CI workflow's file name in `.github/workflows` when it isn't `ci.yml`, e.g. `"tests.yaml"`)
 - `[overrides]`: explicit language runtime pins (`python = "3.12"`, `node = "24.x"`, etc.)
 
 ---

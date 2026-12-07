@@ -498,6 +498,23 @@ def _has_root_python(indexer: RepoIndexer, py_sub_dirs: Sequence[str]) -> bool:
     )
 
 
+def _is_virtual_uv_workspace(indexer: RepoIndexer, py_sub_dirs: Sequence[str]) -> bool:
+    """
+    A root pyproject.toml that declares `[tool.uv.workspace]` but no `[project]`, with no
+    test files of its own: like a virtual Cargo manifest, it only ties the members to
+    one uv.lock, so a job there would install the dev tools and test nothing.
+    """
+    try:
+        data = tomllib.loads(indexer.read_text("pyproject.toml") or "")
+    except (tomllib.TOMLDecodeError, ValueError):
+        return False
+    tool = data.get("tool")
+    uv = tool.get("uv") if isinstance(tool, dict) else None
+    if not isinstance(uv, dict) or not isinstance(uv.get("workspace"), dict) or "project" in data:
+        return False
+    return not _python_test_files(indexer, ".", py_sub_dirs)
+
+
 def _has_root_scripts(indexer: RepoIndexer, py_sub_dirs: Sequence[str]) -> bool:
     for py_file in indexer.find_files("*.py"):
         if any(py_file == d or py_file.startswith(f"{d}/") for d in py_sub_dirs):
@@ -1021,13 +1038,19 @@ class PythonDetector(BaseDetector):
                 root_version = (match.group(1), ".tool-versions")
 
         if has_root:
+            virtual_root = bool(py_sub_dirs) and _is_virtual_uv_workspace(indexer, py_sub_dirs)
+            if virtual_root:
+                context.add_explain(
+                    "Root pyproject.toml is a uv workspace with no [project] or tests of its own; "
+                    "the members get jobs and the root gets none"
+                )
             root_ctx = self._analyze_python_dir(
                 indexer,
                 context,
                 ".",
                 add_language_ctx=True,
                 add_monorepo_pkg=False,
-                is_workspace_root=False,
+                is_workspace_root=virtual_root,
                 other_packages=py_sub_dirs,
             )
             if root_version is None:

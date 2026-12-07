@@ -99,7 +99,7 @@ def test_monorepo_paths_filter_includes_root_files_and_workflow(tmp_path: Path):
     assert "apps/api/**" in paths and "apps/web/**" in paths
 
 
-def test_cargo_workspace_members_cache_shared_root_target(tmp_path: Path):
+def test_cargo_workspace_gets_one_root_job(tmp_path: Path):
     _write(tmp_path, "Cargo.toml", '[workspace]\nmembers = ["crates/a", "crates/b"]\nresolver = "2"\n')
     for name in ("a", "b"):
         _write(
@@ -107,9 +107,11 @@ def test_cargo_workspace_members_cache_shared_root_target(tmp_path: Path):
         )
         _write(tmp_path, f"crates/{name}/src/lib.rs", "pub fn f() {}\n")
     jobs = _generate(tmp_path, "--no-k8s")["jobs"]
-    for job_id in ("test-crates-a", "test-crates-b"):
-        cache = next(s for s in jobs[job_id]["steps"] if "rust-cache" in s.get("uses", ""))
-        assert cache["with"]["workspaces"] == ". -> target"
+    rust_jobs = [j for j in jobs.values() if any("rust-cache" in s.get("uses", "") for s in j["steps"])]
+    assert len(rust_jobs) == 1
+    runs = [s.get("run", "") for s in rust_jobs[0]["steps"]]
+    assert "cargo test --workspace --verbose" in runs
+    assert not any("--release" in r for r in runs)
 
 
 def test_standalone_nested_crate_caches_its_own_target(tmp_path: Path):

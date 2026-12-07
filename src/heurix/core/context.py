@@ -48,6 +48,9 @@ class LanguageContext(BaseModel):
     # package.json declaring an exact `packageManager` (e.g. "pnpm@9.12.0"), if any
     package_manager_spec_file: str | None = None
     is_workspace_root: bool | None = None
+    # True when this root's commands run every workspace member (`cargo test --workspace`,
+    # `pnpm -r test`): CI gets one job here, and the members marked `in_root_job` get none.
+    runs_workspace: bool = False
 
 
 class ContainerContext(BaseModel):
@@ -88,6 +91,9 @@ class MonorepoPackage(BaseModel):
     cache_dependency_path: str | None = None
     package_manager_spec_file: str | None = None
     matrix_versions: list[str] = Field(default_factory=list)
+    # Tested by the workspace root's job (see LanguageContext.runs_workspace) rather than a job
+    # of its own. `hx check` still checks that some job covers it.
+    in_root_job: bool = False
 
 
 class ProjectContext(BaseModel):

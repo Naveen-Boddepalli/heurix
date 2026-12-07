@@ -8,11 +8,14 @@ import json
 import re
 import sys
 from collections.abc import Sequence
+from pathlib import Path
 from typing import Any
 
 from heurix.core.context import LanguageContext, MonorepoPackage, ProjectContext, ServiceRequirement
+from heurix.core.drift import WorkspaceCoverage
 from heurix.core.indexer import RepoIndexer
 from heurix.core.monorepo import discover_monorepo_topology
+from heurix.core.versions import satisfies_range
 from heurix.detectors.base import BaseDetector
 from heurix.detectors.python_detector import _extract_pg_credentials
 
@@ -38,6 +41,29 @@ _TYPEORM_POSTGRES_RE = re.compile(
     re.IGNORECASE,
 )
 _ENGINE_MAJOR_RE = re.compile(r"(?:>=|\^|~|=|<=|<|>)?\s*v?(\d+)")
+# A bare version in `engines.node` ("18", "v18.12", "18.x") is an exact pin, not a range.
+_EXACT_ENGINE_RE = re.compile(r"^\s*=?\s*v?\d+(?:\.(?:\d+|x|\*))*\s*$", re.IGNORECASE)
+# LTS lines tried, newest first, when the default does not satisfy an engines range.
+_NODE_LTS_MAJORS = (26, 24, 22, 20, 18, 16, 14, 12)
+_ROOT_VERSION_FILES = (".nvmrc", ".node-version", ".tool-versions")
+# Directory names that hold test fixtures and demo apps rather than packages to ship.
+_FIXTURE_DIRS = frozenset(
+    {
+        "__tests__",
+        "__fixtures__",
+        "__mocks__",
+        "fixtures",
+        "fixture",
+        "test",
+        "tests",
+        "e2e",
+        "playground",
+        "playgrounds",
+    }
+)
+# Above this many packages, a workspace gets one job that runs every package's scripts.
+WORKSPACE_JOB_THRESHOLD = 15
+_SCRIPT_KINDS = ("test", "build", "lint")
 _ROOT_INDICATORS = (
     "package.json",
     ".nvmrc",
@@ -114,6 +140,31 @@ def _extract_engines_node_matrix(engine_spec: Any) -> list[str]:
                 versions.append(ver)
 
     return versions if len(versions) >= 2 else []
+
+
+def _node_version_for_engines(engine_spec: str) -> str | None:
+    """
+    The Node.js line to set up for an `engines.node` value.
+
+    An exact pin ("18") stays as it is. A range (">=16.9.0") gets the default
+    line when the default satisfies it, otherwise the newest LTS line that does,
+    so CI does not run on the oldest, often end-of-life, version the range allows.
+    Falls back to the first version named when no LTS line fits or the range
+    cannot be parsed.
+    """
+    first = re.search(r"(\d+)", engine_spec)
+    if first is None:
+        return None
+    minimum = f"{first.group(1)}.x"
+    if _EXACT_ENGINE_RE.match(engine_spec):
+        return minimum
+    default_major = DEFAULT_NODE_VERSION.split(".", 1)[0]
+    if satisfies_range(default_major, engine_spec):
+        return DEFAULT_NODE_VERSION
+    for major in _NODE_LTS_MAJORS:
+        if satisfies_range(str(major), engine_spec):
+            return f"{major}.x"
+    return minimum
 
 
 def _matches_scope(rel_path: str, base_dir: str, exclude_dirs: Sequence[str] = ()) -> bool:
@@ -421,12 +472,18 @@ class NodeDetector(BaseDetector):
                 node_version = matrix_versions[-1]
                 version_source = "package.json (engines)"
                 version_range = str(node_engine)
-            elif node_engine:
-                match = re.search(r"(\d+)", str(node_engine))
-                if match:
-                    node_version = f"{match.group(1)}.x"
-                    version_source = "package.json (engines)"
+            elif base_dir != "." and root_version_source in _ROOT_VERSION_FILES:
+                # A version file at the workspace root (.nvmrc, .tool-versions)
+                # names the toolchain every package runs on; a package's own
+                # engines range only says which versions it accepts.
+                node_version = root_version
+                version_source = root_version_source
+                if node_engine:
                     version_range = str(node_engine)
+            elif node_engine and (engine_version := _node_version_for_engines(str(node_engine))) is not None:
+                node_version = engine_version
+                version_source = "package.json (engines)"
+                version_range = str(node_engine)
             elif (netlify_version := _netlify_node_version(indexer, base_dir)) is not None:
                 node_version = netlify_version
                 version_source = "netlify.toml"
@@ -694,6 +751,7 @@ class NodeDetector(BaseDetector):
 
         if has_root_indicators:
             is_ws_root = bool(has_ws_marker and len(node_sub_dirs) > 0)
+            first_member = len(context.monorepo_packages)
             root_ctx = self._analyze_node_dir(
                 indexer,
                 context,
@@ -716,6 +774,8 @@ class NodeDetector(BaseDetector):
                     add_language_ctx=False,
                     add_monorepo_pkg=True,
                 )
+            if is_ws_root:
+                self._shape_workspace(indexer, context, root_ctx, first_member)
         else:
             for idx, sub_dir in enumerate(node_sub_dirs):
                 self._analyze_node_dir(
@@ -726,3 +786,129 @@ class NodeDetector(BaseDetector):
                     add_monorepo_pkg=True,
                     is_workspace_root=None,
                 )
+
+    def _shape_workspace(
+        self,
+        indexer: RepoIndexer,
+        context: ProjectContext,
+        root_ctx: LanguageContext,
+        first_member: int,
+    ) -> None:
+        """
+        Decide which jobs a Node workspace gets.
+
+        Test fixtures and packages with no test, build or lint script get no job. A large
+        workspace gets one root job that runs each script across the packages; a smaller one
+        keeps a job per package, plus a root job when the root package has scripts of its own
+        (a library at the root of its own workspace, as in Hono).
+        """
+        members: list[MonorepoPackage] = []
+        fixtures: list[str] = []
+        idle: list[str] = []
+        for pkg in context.monorepo_packages[first_member:]:
+            if pkg.language != "node":
+                continue
+            if _is_fixture_package(indexer, pkg.path):
+                fixtures.append(pkg.path)
+            elif not (pkg.test_cmd or pkg.build_cmd or pkg.lint_cmd or pkg.e2e_cmd):
+                idle.append(pkg.path)
+            else:
+                members.append(pkg)
+        dropped = set(fixtures) | set(idle)
+        if dropped:
+            context.monorepo_packages = [
+                p
+                for i, p in enumerate(context.monorepo_packages)
+                if i < first_member or p.language != "node" or p.path not in dropped
+            ]
+        if fixtures:
+            context.add_explain(
+                f"Skipped {len(fixtures)} private test fixture or playground package(s), e.g. {fixtures[0]}"
+            )
+        if idle:
+            context.add_explain(f"Skipped {len(idle)} package(s) with no test, build or lint script, e.g. {idle[0]}")
+        if not members:
+            return
+
+        root = Path(indexer.root)
+        pm = root_ctx.package_manager
+        own_cmds = {kind: getattr(root_ctx, f"{kind}_cmd") for kind in _SCRIPT_KINDS}
+        orchestrated = {
+            kind
+            for kind, cmd in own_cmds.items()
+            if cmd and any(lang == "node" for lang, _ in WorkspaceCoverage.script_scopes(root, cmd))
+        }
+
+        if len(members) > WORKSPACE_JOB_THRESHOLD:
+            root_cmds = _workspace_commands(pm, members, own_cmds, orchestrated)
+            if root_cmds is not None:
+                in_root = [p for p in members if not p.e2e_cmd]
+                for pkg in in_root:
+                    pkg.in_root_job = True
+                root_ctx.test_cmd = root_cmds["test"]
+                root_ctx.build_cmd = root_cmds["build"]
+                root_ctx.lint_cmd = root_cmds["lint"]
+                root_ctx.runs_workspace = True
+                context.add_explain(
+                    f"Workspace has {len(members)} packages: one root job runs their scripts "
+                    f"({', '.join(c for c in root_cmds.values() if c)})"
+                )
+                return
+            context.add_explain(
+                f"Workspace has {len(members)} packages, but {pm} has no command that runs a script in "
+                "every package and the root scripts don't orchestrate them; keeping a job per package"
+            )
+
+        own = [kind for kind, cmd in own_cmds.items() if cmd and kind not in orchestrated]
+        if own:
+            # The root is a package too: test it, but leave the members to their own jobs.
+            for kind in orchestrated:
+                setattr(root_ctx, f"{kind}_cmd", None)
+            root_ctx.is_workspace_root = False
+            context.add_explain(
+                f"Workspace root has its own {', '.join(own)} script(s): it gets a job alongside the packages"
+            )
+
+
+def _is_fixture_package(indexer: RepoIndexer, path: str) -> bool:
+    """A package under node_modules/, or a private one in a fixture or playground directory."""
+    parts = path.split("/")
+    if "node_modules" in parts:
+        return True
+    if not any(part.lower() in _FIXTURE_DIRS for part in parts):
+        return False
+    try:
+        data = json.loads(indexer.read_text(_join(path, "package.json")) or "{}")
+    except ValueError:
+        return False
+    return isinstance(data, dict) and data.get("private") is True
+
+
+def _workspace_commands(
+    pm: str,
+    members: Sequence[MonorepoPackage],
+    own_cmds: dict[str, str | None],
+    orchestrated: set[str],
+) -> dict[str, str | None] | None:
+    """
+    Root commands that run each script kind across the workspace, or None when the package
+    manager can't. pnpm and npm skip packages without the script (`--if-present`) and add the
+    root's own script with `--include-workspace-root`; yarn and bun rely on root scripts that
+    already orchestrate the workspace (turbo, nx, `yarn workspaces foreach`).
+    """
+    cmds: dict[str, str | None] = {}
+    for kind in _SCRIPT_KINDS:
+        root_cmd = own_cmds.get(kind)
+        if not any(getattr(p, f"{kind}_cmd") for p in members):
+            cmds[kind] = root_cmd
+            continue
+        include_root = " --include-workspace-root" if root_cmd and kind not in orchestrated else ""
+        if pm == "pnpm":
+            cmds[kind] = f"pnpm -r --if-present{include_root} run {kind}"
+        elif pm == "npm":
+            cmds[kind] = f"npm run {kind} --workspaces --if-present{include_root}"
+        elif root_cmd and kind in orchestrated:
+            cmds[kind] = root_cmd
+        else:
+            return None
+    return cmds

@@ -154,6 +154,8 @@ def _collect_build_units(context: ProjectContext) -> list[_BuildUnit]:
         key=lambda p: (_normalize_working_dir(p.path), p.language.lower()),
     )
     for pkg in sorted_pkgs:
+        if pkg.in_root_job:
+            continue
         wd = _normalize_working_dir(pkg.path)
         lang_key = pkg.language.lower()
         key = (wd, lang_key)
@@ -190,10 +192,11 @@ def _collect_build_units(context: ProjectContext) -> list[_BuildUnit]:
         lang_key = lang.language.lower()
         wd = _normalize_working_dir(lang.working_dir)
 
-        if lang.is_workspace_root is True and context.monorepo_packages:
-            continue
-        if lang.is_workspace_root is None and wd == "." and lang_key in subpkg_langs:
-            continue
+        if not lang.runs_workspace:
+            if lang.is_workspace_root is True and context.monorepo_packages:
+                continue
+            if lang.is_workspace_root is None and wd == "." and lang_key in subpkg_langs:
+                continue
 
         key = (wd, lang_key)
         if key in seen_keys:

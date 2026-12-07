@@ -4,6 +4,7 @@ Docker and Docker Compose Detector.
 
 from __future__ import annotations
 
+import posixpath
 import re
 from typing import Any
 
@@ -12,7 +13,7 @@ from ruamel.yaml import YAML
 from heurix.core.context import ContainerContext, ProjectContext, ServiceRequirement
 from heurix.core.indexer import RepoIndexer
 from heurix.detectors.base import BaseDetector
-from heurix.detectors.service_reconciler import resolve_compose_value
+from heurix.detectors.service_reconciler import is_backing_service_image, resolve_compose_value
 
 
 def _parse_port_token(token: str) -> list[int]:
@@ -159,64 +160,145 @@ class DockerDetector(BaseDetector):
                 data = yaml.load(content)
                 if not isinstance(data, dict):
                     continue
-
-                services = data.get("services", {})
+                services = data.get("services") or {}
+                if not isinstance(services, dict):
+                    continue
+                consumers = _compose_consumers(services)
                 for svc_name, svc_cfg in services.items():
-                    if not isinstance(svc_cfg, dict):
-                        continue
-
-                    # Inside compose services loop: skip local build containers or services without an image
-                    if "build" in svc_cfg and not svc_cfg.get("image"):
-                        context.add_explain(f"Skipping local build container '{svc_name}' from CI backing services")
-                        continue
-                    if not svc_cfg.get("image"):
-                        context.add_explain(f"Skipping service '{svc_name}' without image from CI backing services")
-                        continue
-
-                    image = str(svc_cfg.get("image", ""))
-                    ports_raw = svc_cfg.get("ports") or []
-                    env_raw = svc_cfg.get("environment") or {}
-
-                    parsed_ports: list[int] = []
-                    if isinstance(ports_raw, list):
-                        for pr in ports_raw:
-                            for port in extract_container_ports(pr):
-                                if port not in parsed_ports:
-                                    parsed_ports.append(port)
-
-                    raw_pairs: list[tuple] = []
-                    if isinstance(env_raw, dict):
-                        raw_pairs = [(str(k), str(v)) for k, v in env_raw.items() if v is not None]
-                    elif isinstance(env_raw, list):
-                        for item in env_raw:
-                            if "=" in str(item):
-                                k, v = str(item).split("=", 1)
-                                raw_pairs.append((k.strip(), v.strip()))
-
-                    parsed_env: dict[str, str] = {}
-                    for k, v in raw_pairs:
-                        resolved = resolve_compose_value(v)
-                        if resolved is None:
-                            context.add_explain(
-                                f"Skipping unresolved variable '{k}={v}' on compose service '{svc_name}'"
-                            )
-                            continue
-                        parsed_env[k] = resolved
-
-                    # Deduplicate or add service
-                    existing = [s for s in context.services if s.name.lower() == svc_name.lower()]
-                    if not existing:
-                        context.services.append(
-                            ServiceRequirement(
-                                name=svc_name,
-                                image=image or f"{svc_name}:latest",
-                                ports=parsed_ports,
-                                env=parsed_env,
-                                source_file=cf,
-                            )
-                        )
-                        context.add_explain(
-                            f"Detected Service from {cf}: '{svc_name}' (image: {image or svc_name}, ports: {parsed_ports})"
-                        )
+                    if isinstance(svc_cfg, dict):
+                        self._add_compose_service(context, cf, str(svc_name), svc_cfg, consumers)
             except Exception as e:
                 context.add_explain(f"Warning: Failed to parse {cf}: {e}")
+
+    @staticmethod
+    def _add_compose_service(
+        context: ProjectContext,
+        cf: str,
+        svc_name: str,
+        svc_cfg: dict[str, Any],
+        consumers: dict[str, list[list[str]]],
+    ) -> None:
+        """Turn one compose service into a CI service container, if it's a backing service."""
+        # A service compose builds is the app (or a tool) itself: its image exists only after
+        # `docker compose build`, so a runner can't pull it even when `image:` names it.
+        if "build" in svc_cfg:
+            context.add_explain(f"Skipping '{svc_name}' from {cf}: compose builds it, so CI can't pull its image")
+            return
+        raw_image = svc_cfg.get("image")
+        if not raw_image:
+            context.add_explain(f"Skipping service '{svc_name}' without image from CI backing services")
+            return
+        image = resolve_compose_value(str(raw_image))
+        if not image:
+            context.add_explain(
+                f"Skipping '{svc_name}' from {cf}: its image '{raw_image}' needs variables CI doesn't set"
+            )
+            return
+        if not is_backing_service_image(image):
+            context.add_explain(
+                f"Skipping '{svc_name}' ({image}) from {cf}: not a database, cache or queue that tests connect to"
+            )
+            return
+
+        ports_raw = svc_cfg.get("ports") or []
+        parsed_ports: list[int] = []
+        if isinstance(ports_raw, list):
+            for pr in ports_raw:
+                if isinstance(pr, str):
+                    resolved_port = resolve_compose_value(pr)
+                    if resolved_port is None:
+                        continue
+                    pr = resolved_port
+                for port in extract_container_ports(pr):
+                    if port not in parsed_ports:
+                        parsed_ports.append(port)
+
+        env_raw = svc_cfg.get("environment") or {}
+        raw_pairs: list[tuple[str, str]] = []
+        if isinstance(env_raw, dict):
+            raw_pairs = [(str(k), str(v)) for k, v in env_raw.items() if v is not None]
+        elif isinstance(env_raw, list):
+            for item in env_raw:
+                if "=" in str(item):
+                    k, v = str(item).split("=", 1)
+                    raw_pairs.append((k.strip(), v.strip()))
+
+        parsed_env: dict[str, str] = {}
+        for k, v in raw_pairs:
+            resolved = resolve_compose_value(v)
+            if resolved is None:
+                context.add_explain(f"Skipping unresolved variable '{k}={v}' on compose service '{svc_name}'")
+                continue
+            parsed_env[k] = resolved
+
+        if any(s.name.lower() == svc_name.lower() for s in context.services):
+            return
+        context.services.append(
+            ServiceRequirement(
+                name=svc_name,
+                image=image,
+                ports=parsed_ports,
+                env=parsed_env,
+                source_file=cf,
+                consumer_dirs=consumers.get(svc_name, []),
+            )
+        )
+        users = ", ".join(dirs[0] for dirs in consumers.get(svc_name, []))
+        context.add_explain(
+            f"Detected Service from {cf}: '{svc_name}' (image: {image}, ports: {parsed_ports})"
+            + (f", used by the code in {users}" if users else "")
+        )
+
+
+def _clean_dir(path: str) -> str:
+    """Normalise a compose-relative directory: no './', no trailing '/', '.' for the root."""
+    norm = posixpath.normpath(path.replace("\\", "/").strip() or ".")
+    return "." if norm in ("", ".") else norm.lstrip("/")
+
+
+def _build_dirs(build: Any) -> list[str]:
+    """Directories a compose ``build:`` points at, most specific first."""
+    if isinstance(build, str):
+        context_dir, dockerfile = build, None
+    elif isinstance(build, dict):
+        context_dir, dockerfile = str(build.get("context") or "."), build.get("dockerfile")
+    else:
+        return []
+    if "://" in context_dir or context_dir.startswith("git@"):
+        return []
+    context_dir = _clean_dir(context_dir)
+    dirs: list[str] = []
+    if isinstance(dockerfile, str) and dockerfile.strip():
+        dockerfile_dir = _clean_dir(posixpath.join(context_dir, posixpath.dirname(dockerfile.strip())))
+        if not dockerfile_dir.startswith(".."):
+            dirs.append(dockerfile_dir)
+    if not context_dir.startswith("..") and context_dir not in dirs:
+        dirs.append(context_dir)
+    return dirs
+
+
+def _depends_on(svc_cfg: dict[str, Any]) -> list[str]:
+    names: list[str] = []
+    depends = svc_cfg.get("depends_on")
+    if isinstance(depends, (dict, list)):
+        names.extend(str(n) for n in depends)
+    links = svc_cfg.get("links")
+    if isinstance(links, list):
+        names.extend(str(link).split(":", 1)[0] for link in links)
+    return names
+
+
+def _compose_consumers(services: dict[Any, Any]) -> dict[str, list[list[str]]]:
+    """Map each compose service to the source directories of the built services that depend on it."""
+    consumers: dict[str, list[list[str]]] = {}
+    for svc_cfg in services.values():
+        if not isinstance(svc_cfg, dict) or "build" not in svc_cfg:
+            continue
+        dirs = _build_dirs(svc_cfg.get("build"))
+        if not dirs:
+            continue
+        for dep in _depends_on(svc_cfg):
+            entry = consumers.setdefault(dep, [])
+            if dirs not in entry:
+                entry.append(dirs)
+    return consumers

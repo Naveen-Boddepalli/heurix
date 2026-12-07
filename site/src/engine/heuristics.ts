@@ -1409,9 +1409,23 @@ function synthesizeGitHubActions(context: ProjectContext, policy: HeurixPolicy):
       );
     }
 
+    // The build step gets the test env too: `next build` and Vite read the same variables.
+    const stepEnv: string[] = [];
+    const envEntries = Object.entries(context.env_vars);
+    const testSecrets = context.required_secrets.filter((s) => !isDeploymentSecret(s));
+    if (envEntries.length > 0 || testSecrets.length > 0) {
+      stepEnv.push('        env:');
+      for (const [k, v] of envEntries) {
+        stepEnv.push(`          ${k}: ${v}`);
+      }
+      for (const s of testSecrets) {
+        stepEnv.push(`          ${s}: \${{ secrets.${s} }}`);
+      }
+    }
+
     if (lang.language === 'cpp') {
       if (lang.build_cmd) {
-        lines.push(`      - name: Build (${lang.language})`, `        run: ${lang.build_cmd}`);
+        lines.push(`      - name: Build (${lang.language})`, `        run: ${lang.build_cmd}`, ...stepEnv);
       }
       if (lang.lint_cmd) {
         lines.push(`      - name: Lint code (${lang.language})`, `        run: ${lang.lint_cmd}`);
@@ -1427,30 +1441,19 @@ function synthesizeGitHubActions(context: ProjectContext, policy: HeurixPolicy):
         );
       }
       if (lang.build_cmd) {
-        lines.push(`      - name: Build (${lang.language})`, `        run: ${lang.build_cmd}`);
+        lines.push(`      - name: Build (${lang.language})`, `        run: ${lang.build_cmd}`, ...stepEnv);
       }
     } else {
       if (lang.lint_cmd) {
         lines.push(`      - name: Lint code (${lang.language})`, `        run: ${lang.lint_cmd}`);
       }
       if (lang.build_cmd) {
-        lines.push(`      - name: Build (${lang.language})`, `        run: ${lang.build_cmd}`);
+        lines.push(`      - name: Build (${lang.language})`, `        run: ${lang.build_cmd}`, ...stepEnv);
       }
     }
 
     if (lang.test_cmd) {
-      lines.push(`      - name: Run tests (${lang.language})`, `        run: ${lang.test_cmd}`);
-      const envEntries = Object.entries(context.env_vars);
-      const testSecrets = context.required_secrets.filter((s) => !isDeploymentSecret(s));
-      if (envEntries.length > 0 || testSecrets.length > 0) {
-        lines.push('        env:');
-        for (const [k, v] of envEntries) {
-          lines.push(`          ${k}: ${v}`);
-        }
-        for (const s of testSecrets) {
-          lines.push(`          ${s}: \${{ secrets.${s} }}`);
-        }
-      }
+      lines.push(`      - name: Run tests (${lang.language})`, `        run: ${lang.test_cmd}`, ...stepEnv);
     }
   }
 

@@ -17,6 +17,10 @@ class ServiceRequirement(BaseModel):
     env: dict[str, str] = Field(default_factory=dict)
     source_file: str = ""  # e.g. "docker-compose.yml" or "pyproject.toml"
     package_path: str | None = None  # None = root/global; e.g. "services/api"
+    # Compose services only: for each built service that depends on this one, the directories
+    # its code may live in, most specific first (Dockerfile directory, then build context).
+    # Jobs for those directories get the service; empty means no dependents are known.
+    consumer_dirs: list[list[str]] = Field(default_factory=list)
 
 
 class LanguageContext(BaseModel):

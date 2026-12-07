@@ -56,12 +56,16 @@ Heurix uses eight modular, deterministic detectors (`BaseDetector` subclasses) t
 ## 6. Docker & Compose (`DockerDetector`)
 
 - **Dockerfile parsing:** Extracts final-stage `FROM <base_image> [AS <target>]`, `EXPOSE <ports>`, and `HEALTHCHECK` presence.
-- **Compose parsing:** Scans `docker-compose.yml`, `docker-compose.yaml`, `compose.yml`, and `compose.yaml` services (`postgres`, `redis`, `mongo`, etc.) to populate CI `services:` blocks with matching images, environment variables, and ports.
+- **Compose parsing:** Reads the services in a root `docker-compose.yml`, `docker-compose.yaml`, `compose.yml` or `compose.yaml` and turns backing services into CI `services:` containers with their image, environment variables and ports.
+  - **Only backing services.** Databases (Postgres, MySQL/MariaDB, MongoDB, SQL Server, ClickHouse, Cassandra, ...), caches (Redis, Valkey, Memcached), queues (RabbitMQ, Kafka, NATS), search engines (Elasticsearch, OpenSearch, Meilisearch) and storage emulators (MinIO, LocalStack, Azurite). Reverse proxies, admin UIs, mail catchers and other images are skipped. A service with `build:` is skipped even when it names an `image:`, because that image exists only after `docker compose build`.
+  - **Interpolation.** Values are resolved as compose would with every variable unset, since a runner has no shell environment or `.env` file: `${VAR:-default}` and `${VAR-default}` become the default, `${VAR:+alt}` becomes empty, and `$$` is a literal `$`. A value that needs a variable (`${VAR}`, `$VAR`, `${VAR:?error}`, `${VAR?error}`, also inside a longer string) drops that key; an image that needs one drops the service. Postgres services then get CI credentials, and MySQL/MariaDB services a `MYSQL_ROOT_PASSWORD`, when the compose file left them to the shell.
+  - **Which jobs get a service.** A service goes to the jobs for the code of the built services that depend on it (`depends_on` or `links`), matched by the Dockerfile's directory and then the build context. When only services without a job depend on it (a worker in an unsupported language), no job gets it. A service nothing depends on goes to every job. Services inferred from a package's dependencies stay with that package's job.
 
 ## 7. Environment & Secrets (`EnvDetector`)
 
 - **Trigger signals:** `.env.example`, `.env.template`, `.env.sample`, `.env.dist`, `.env.local.example`.
 - **Classification:** Variable keys containing `SECRET`, `PASSWORD`, `TOKEN`, `KEY`, `AUTH`, `PRIVATE`, `CREDENTIAL`, or `CERT` are wired to `${{ secrets.<KEY> }}` and referenced in Kubernetes `secretRef`. Non-sensitive defaults are populated into `env:` and Kubernetes `configMapRef`.
+- **Where the env goes:** the build and test steps (and E2E steps) of each job get the same `env:`, because builds such as `next build` read the same variables as the tests. Deployment credentials (`VERCEL_*`, `FIREBASE_*`, `AWS_*`, `DOCKER_*`) go only to deploy jobs.
 
 ## 8. Cloud Deployment Targets (`CloudDetector`)
 

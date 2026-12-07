@@ -264,6 +264,21 @@ def _scope_services_for_units(
             else:
                 matched = [i for i, u in enumerate(units) if u.working_dir == "."]
 
+        if not matched and svc.consumer_dirs:
+            # A compose service goes to the jobs for the code of the services that depend on
+            # it. When none of that code has a job (a worker in an unsupported language), no
+            # job needs the service.
+            for dirs in svc.consumer_dirs:
+                for candidate in dirs:
+                    norm = _normalize_working_dir(candidate)
+                    hits = [i for i, u in enumerate(units) if u.working_dir == norm]
+                    if hits:
+                        matched.extend(i for i in hits if i not in matched)
+                        break
+            for idx in matched:
+                scoped[idx].append(svc)
+            continue
+
         if not matched:
             src_norm = (svc.source_file or "").strip().replace("\\", "/")
             while src_norm.startswith("./"):
@@ -832,6 +847,17 @@ def _build_runtime_setup_steps(
     return steps
 
 
+def _build_cmd_step(unit: _BuildUnit, step_env: dict[str, str]) -> dict[str, Any]:
+    """
+    The build step. A build that renders pages or bakes in config (``next build``, Vite)
+    reads the same variables as the tests, so it gets the test step's env too.
+    """
+    step: dict[str, Any] = {"name": f"Build ({unit.language})", "run": unit.build_cmd}
+    if step_env:
+        step["env"] = dict(step_env)
+    return step
+
+
 def _build_test_job_vm(
     unit: _BuildUnit,
     context: ProjectContext,
@@ -894,15 +920,18 @@ def _build_test_job_vm(
     if pre_steps:
         steps.extend(copy.deepcopy(step) for step in pre_steps)
 
+    step_env = _build_step_env(
+        context,
+        effective_env_vars,
+        effective_test_secrets,
+        effective_deployment_secrets,
+        scoped_services=scoped_services,
+    )
+
     # Build and Lint steps (run build before lint for cpp to generate compile_commands.json)
     if unit.language == "cpp":
         if unit.build_cmd:
-            steps.append(
-                {
-                    "name": f"Build ({unit.language})",
-                    "run": unit.build_cmd,
-                }
-            )
+            steps.append(_build_cmd_step(unit, step_env))
         if unit.lint_cmd:
             steps.append(
                 {
@@ -928,12 +957,7 @@ def _build_test_job_vm(
                 )
             )
         if unit.build_cmd:
-            steps.append(
-                {
-                    "name": f"Build ({unit.language})",
-                    "run": unit.build_cmd,
-                }
-            )
+            steps.append(_build_cmd_step(unit, step_env))
     else:
         if unit.lint_cmd:
             steps.append(
@@ -943,20 +967,7 @@ def _build_test_job_vm(
                 }
             )
         if unit.build_cmd:
-            steps.append(
-                {
-                    "name": f"Build ({unit.language})",
-                    "run": unit.build_cmd,
-                }
-            )
-
-    step_env = _build_step_env(
-        context,
-        effective_env_vars,
-        effective_test_secrets,
-        effective_deployment_secrets,
-        scoped_services=scoped_services,
-    )
+            steps.append(_build_cmd_step(unit, step_env))
 
     # Test step (SEC-02 env redaction + SEC-03 secret isolation)
     if unit.test_cmd:

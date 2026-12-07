@@ -426,8 +426,8 @@ services:
     image: redis:7-alpine
     ports:
       - 6379
-  web:
-    image: nginx:alpine
+  queue:
+    image: rabbitmq:4-management
     ports:
       - "127.0.0.1:8080:80"
       - "0.0.0.0:8443:443/tcp"
@@ -447,7 +447,7 @@ services:
     by_name = {s.name: s for s in context.services}
     assert by_name["db"].ports == [5432]
     assert by_name["cache"].ports == [6379]
-    assert by_name["web"].ports == [80, 443, 4000, 4001, 4002, 9000]
+    assert by_name["queue"].ports == [80, 443, 4000, 4001, 4002, 9000]
 
 
 def test_mock_service_python_exclusion(tmp_path: Path):

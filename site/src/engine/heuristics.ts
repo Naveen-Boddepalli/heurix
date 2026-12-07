@@ -568,6 +568,85 @@ function detectPython(indexer: VirtualRepoIndexer, context: ProjectContext): voi
   context.languages.push(lang);
 }
 
+// Mirrors node_detector._node_version_for_engines: an exact engines pin stays, a range gets
+// the default line when it allows it, else the newest LTS line inside it, else its minimum.
+const DEFAULT_NODE_MAJOR = 24;
+const NODE_LTS_MAJORS = [26, 24, 22, 20, 18, 16, 14, 12];
+type VersionParts = [number | null, number | null, number | null];
+
+function parseVersionParts(raw: string): VersionParts | null {
+  const m = raw.trim().match(/^v?(\d+)(?:\.(\d+|x|\*))?(?:\.(\d+|x|\*))?/);
+  if (!m) return null;
+  const parts = [m[1], m[2], m[3]].map((g) => (g !== undefined && /^\d+$/.test(g) ? Number(g) : null)) as VersionParts;
+  const wildcard = parts.indexOf(null);
+  if (wildcard >= 0) for (let i = wildcard; i < 3; i++) parts[i] = null;
+  return parts;
+}
+
+function compareVersions(a: number[], b: number[]): number {
+  for (let i = 0; i < 3; i++) if (a[i] !== b[i]) return a[i] < b[i] ? -1 : 1;
+  return 0;
+}
+
+function comparatorHolds(op: string, ver: string, found: number[]): boolean | null {
+  const parts = parseVersionParts(ver);
+  if (!parts || parts[0] === null) return null;
+  const [major, minor] = parts;
+  const lower = parts.map((p) => p ?? 0);
+  const nextMinorOrMajor = minor === null ? [major + 1, 0, 0] : [major, minor + 1, 0];
+  const exact = parts.every((p, i) => p === null || found[i] === p);
+  switch (op) {
+    case '':
+    case '=':
+    case '==':
+      return exact;
+    case '!=':
+      return !exact;
+    case '>=':
+      return compareVersions(found, lower) >= 0;
+    case '>':
+      return parts.includes(null) ? compareVersions(found, nextMinorOrMajor) >= 0 : compareVersions(found, lower) > 0;
+    case '<=':
+      return parts.includes(null) ? compareVersions(found, nextMinorOrMajor) < 0 : compareVersions(found, lower) <= 0;
+    case '<':
+      return compareVersions(found, lower) < 0;
+    case '^': {
+      const upper = major > 0 || minor === null ? [major + 1, 0, 0] : [0, minor + 1, 0];
+      return compareVersions(found, lower) >= 0 && compareVersions(found, upper) < 0;
+    }
+    case '~':
+      return compareVersions(found, lower) >= 0 && compareVersions(found, nextMinorOrMajor) < 0;
+    default:
+      return null;
+  }
+}
+
+function majorSatisfies(major: number, spec: string): boolean {
+  const found = [major, Infinity, Infinity];
+  return spec.split('||').some((rawBranch) => {
+    let branch = rawBranch.trim();
+    const hyphen = branch.match(/^(\S+)\s+-\s+(\S+)$/);
+    if (hyphen) branch = `>=${hyphen[1]} <=${hyphen[2]}`;
+    branch = branch.replace(/,/g, ' ').replace(/(>=|<=|==|!=|\^|~|>|<|=)\s+/g, '$1');
+    const tokens = branch.split(/\s+/).filter(Boolean);
+    if (tokens.length === 0) return false;
+    return tokens.every((token) => {
+      const m = token.match(/^(>=|<=|==|!=|\^|~|>|<|=)?\s*(v?\d+(?:\.(?:\d+|x|\*))*)$/);
+      return m !== null && comparatorHolds(m[1] ?? '', m[2], found) === true;
+    });
+  });
+}
+
+function nodeVersionForEngines(spec: string): string | null {
+  const first = spec.match(/(\d+)/);
+  if (!first) return null;
+  const minimum = `${first[1]}.x`;
+  if (/^\s*=?\s*v?\d+(?:\.(?:\d+|x|\*))*\s*$/i.test(spec)) return minimum;
+  if (majorSatisfies(DEFAULT_NODE_MAJOR, spec)) return `${DEFAULT_NODE_MAJOR}.x`;
+  const lts = NODE_LTS_MAJORS.find((major) => majorSatisfies(major, spec));
+  return lts !== undefined ? `${lts}.x` : minimum;
+}
+
 function detectNode(indexer: VirtualRepoIndexer, context: ProjectContext): void {
   const indicators = ['package.json', '.nvmrc', '.node-version', 'pnpm-lock.yaml', 'yarn.lock', 'bun.lockb'];
   if (!indicators.some((f) => indexer.hasFile(f))) return;
@@ -606,9 +685,9 @@ function detectNode(indexer: VirtualRepoIndexer, context: ProjectContext): void 
 
   const engines = pkgData.engines as Record<string, string> | undefined;
   if (versionSource === 'default' && engines?.node) {
-    const m = String(engines.node).match(/(\d+)/);
-    if (m) {
-      nodeVersion = `${m[1]}.x`;
+    const engineVersion = nodeVersionForEngines(String(engines.node));
+    if (engineVersion) {
+      nodeVersion = engineVersion;
       versionSource = 'package.json (engines)';
     }
   }

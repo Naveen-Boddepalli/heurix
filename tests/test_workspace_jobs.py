@@ -202,6 +202,105 @@ jobs:
     assert len(dirs) == 3
 
 
+# The workflow Heurix 0.6.0 generated for a two-crate workspace.
+OLD_CARGO_WORKFLOW = """\
+# Synthesized deterministically by Heurix (hx)
+# Non-destructive updates: preserve blocks marked with # @heurix:preserve
+name: CI
+permissions:
+  contents: read
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+on:
+  push:
+    branches:
+      - main
+      - master
+    paths:
+      - '*'
+      - .github/workflows/**
+      - crates/a/**
+      - crates/b/**
+  pull_request:
+    branches:
+      - main
+      - master
+    paths:
+      - '*'
+      - .github/workflows/**
+      - crates/a/**
+      - crates/b/**
+jobs:
+  test-crates-a:
+    runs-on: ubuntu-latest
+    timeout-minutes: 60
+    defaults:
+      run:
+        working-directory: crates/a
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+      - name: Set up Rust (stable)
+        uses: dtolnay/rust-toolchain@stable
+        with:
+          toolchain: stable
+      - name: Rust Cache
+        uses: Swatinem/rust-cache@v2
+        with:
+          workspaces: . -> target
+          prefix-key: test-crates-a
+      - name: Lint code (rust)
+        run: cargo clippy -- -D warnings
+      - name: Build (rust)
+        run: cargo build --release
+      - name: Run tests (rust)
+        run: cargo test --verbose
+  test-crates-b:
+    runs-on: ubuntu-latest
+    timeout-minutes: 60
+    defaults:
+      run:
+        working-directory: crates/b
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+      - name: Set up Rust (stable)
+        uses: dtolnay/rust-toolchain@stable
+        with:
+          toolchain: stable
+      - name: Rust Cache
+        uses: Swatinem/rust-cache@v2
+        with:
+          workspaces: . -> target
+          prefix-key: test-crates-b
+      - name: Lint code (rust)
+        run: cargo clippy -- -D warnings
+      - name: Build (rust)
+        run: cargo build --release
+      - name: Run tests (rust)
+        run: cargo test --verbose
+"""
+
+
+def test_regenerating_replaces_per_crate_jobs(tmp_path: Path):
+    files = {k: v for k, v in CARGO_VIRTUAL.items() if not k.startswith("crates/regex")}
+    _write(tmp_path, {**files, ".github/workflows/ci.yml": OLD_CARGO_WORKFLOW})
+    res = runner.invoke(app, ["generate", "--path", str(tmp_path), "--yes", "--no-explain", "--no-k8s"])
+    assert res.exit_code == 0, res.stdout
+    out = " ".join(res.stdout.split())
+    assert "jobs.test-crates-b: removed" in out
+    assert "Build (rust)']: removed" in out
+    jobs = YAML(typ="safe").load((tmp_path / ".github" / "workflows" / "ci.yml").read_text(encoding="utf-8"))["jobs"]
+    runs = _runs(_only_job(jobs))
+    assert runs == ["cargo clippy --workspace --all-targets -- -D warnings", "cargo test --workspace --verbose"]
+    assert _check_findings(tmp_path) == []
+
+
 # --- D4: uv workspaces -------------------------------------------------------------------------
 
 UV_WORKSPACE = {

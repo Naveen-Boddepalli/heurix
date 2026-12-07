@@ -27,17 +27,93 @@ _POSTGRES_IMAGES = frozenset({"postgres", "postgresql", "postgis", "pgvector", "
 _REDIS_IMAGES = frozenset({"redis", "redis-stack", "redis-stack-server", "valkey", "keydb"})
 _MONGO_IMAGES = frozenset({"mongo", "mongodb-community-server"})
 
+_MYSQL_IMAGES = frozenset({"mysql", "mysql-server", "mariadb", "percona", "percona-server"})
+
+# Images a compose file may run that tests talk to: databases, caches, queues, search
+# engines and storage emulators. Anything else (reverse proxies, admin UIs, mail catchers,
+# the app itself) isn't something a CI job needs as a service container.
+_BACKING_IMAGES = (
+    _POSTGRES_IMAGES
+    | _REDIS_IMAGES
+    | _MONGO_IMAGES
+    | _MYSQL_IMAGES
+    | frozenset(
+        {
+            "memcached",
+            "dragonfly",
+            "rabbitmq",
+            "activemq",
+            "artemis",
+            "nats",
+            "kafka",
+            "cp-kafka",
+            "redpanda",
+            "zookeeper",
+            "cp-zookeeper",
+            "elasticsearch",
+            "opensearch",
+            "solr",
+            "meilisearch",
+            "typesense",
+            "qdrant",
+            "weaviate",
+            "chroma",
+            "minio",
+            "azurite",
+            "localstack",
+            "dynamodb-local",
+            "fake-gcs-server",
+            "cassandra",
+            "scylla",
+            "clickhouse",
+            "clickhouse-server",
+            "cockroach",
+            "couchdb",
+            "couchbase",
+            "neo4j",
+            "influxdb",
+            "etcd",
+            "consul",
+            "vault",
+        }
+    )
+)
+# Images whose basename alone is ambiguous (``mcr.microsoft.com/mssql/server``).
+_BACKING_IMAGE_PATHS = ("mssql/server", "azure-sql-edge", "cosmosdb")
+
+
+def is_backing_service_image(image: str) -> bool:
+    """True when ``image`` is a database, cache, queue or similar service tests connect to."""
+    base = _image_basename(image)
+    if base in _BACKING_IMAGES:
+        return True
+    ref = image.strip().lower().split("@", 1)[0].split(":", 1)[0]
+    return any(path in ref for path in _BACKING_IMAGE_PATHS)
+
+
 _NAME_KINDS = {
     "postgres": "postgres",
     "postgresql": "postgres",
     "redis": "redis",
     "mongo": "mongodb",
     "mongodb": "mongodb",
+    "mysql": "mysql",
+    "mariadb": "mysql",
 }
 
 _PG_ENV_KEYS = ("POSTGRES_USER", "POSTGRES_PASSWORD", "POSTGRES_DB")
 
-_DEFAULT_PORTS = {"postgres": 5432, "redis": 6379, "mongodb": 27017}
+_DEFAULT_PORTS = {"postgres": 5432, "redis": 6379, "mongodb": 27017, "mysql": 3306}
+
+# Any one of these lets the MySQL and MariaDB images start.
+_MYSQL_ROOT_KEYS = (
+    "MYSQL_ROOT_PASSWORD",
+    "MYSQL_ALLOW_EMPTY_PASSWORD",
+    "MYSQL_RANDOM_ROOT_PASSWORD",
+    "MARIADB_ROOT_PASSWORD",
+    "MARIADB_ALLOW_EMPTY_ROOT_PASSWORD",
+    "MARIADB_RANDOM_ROOT_PASSWORD",
+)
 
 
 def _image_basename(image: str) -> str:
@@ -56,6 +132,8 @@ def service_kind(svc: ServiceRequirement) -> str | None:
         return "redis"
     if base in _MONGO_IMAGES:
         return "mongodb"
+    if base in _MYSQL_IMAGES:
+        return "mysql"
     return _NAME_KINDS.get(svc.name.strip().lower())
 
 
@@ -103,6 +181,9 @@ def _dedupe_services(context: ProjectContext) -> None:
 
         key = (kind, svc.package_path)
         if key in seen:
+            for dirs in svc.consumer_dirs:
+                if dirs not in seen[key].consumer_dirs:
+                    seen[key].consumer_dirs.append(dirs)
             context.add_explain(
                 f"Dropped duplicate {kind} service '{svc.name}'; CI already runs '{seen[key].name}' on the same port"
             )
@@ -138,6 +219,19 @@ def _ensure_postgres_credentials(context: ProjectContext, indexer: RepoIndexer |
         )
 
 
+def _ensure_mysql_credentials(context: ProjectContext) -> None:
+    """Give MySQL and MariaDB services the root password setting their images need to start."""
+    for svc in context.services:
+        if service_kind(svc) != "mysql":
+            continue
+        if any(svc.env.get(key) for key in _MYSQL_ROOT_KEYS):
+            continue
+        svc.env["MYSQL_ROOT_PASSWORD"] = "test_password"
+        context.add_explain(
+            f"Added MYSQL_ROOT_PASSWORD to {svc.name} service (the image doesn't start without a root password setting)"
+        )
+
+
 def _ensure_default_ports(context: ProjectContext) -> None:
     """
     Publish the standard port for known services that declare none.
@@ -156,28 +250,102 @@ def _ensure_default_ports(context: ProjectContext) -> None:
 
 
 def reconcile_services(context: ProjectContext, indexer: RepoIndexer | None = None) -> None:
-    """Deduplicate backing services, publish default ports, and fill Postgres credentials."""
+    """Deduplicate backing services, publish default ports, and fill database credentials."""
     if not context.services:
         return
     _dedupe_services(context)
     _ensure_default_ports(context)
     _ensure_postgres_credentials(context, indexer)
+    _ensure_mysql_credentials(context)
 
 
-_INTERPOLATION_RE = re.compile(r"^\$\{([A-Za-z_][A-Za-z0-9_]*)(?::?-(.*))?\}$|^\$([A-Za-z_][A-Za-z0-9_]*)$")
+_VAR_NAME_RE = re.compile(r"[A-Za-z_][A-Za-z0-9_]*")
+
+
+class _Unresolvable(Exception):
+    """A compose variable has no value on a CI runner."""
+
+
+def _closing_brace(value: str, start: int) -> int:
+    """Index of the ``}`` that closes the ``${`` whose body starts at ``start``, or -1."""
+    depth = 1
+    i = start
+    while i < len(value):
+        if value.startswith("${", i):
+            depth += 1
+            i += 2
+            continue
+        if value[i] == "}":
+            depth -= 1
+            if depth == 0:
+                return i
+        i += 1
+    return -1
+
+
+def _resolve_braced(body: str) -> str:
+    """Resolve the inside of ``${...}`` as if the variable were unset."""
+    m = _VAR_NAME_RE.match(body)
+    if not m:
+        raise _Unresolvable(body)
+    rest = body[m.end() :]
+    if not rest:
+        raise _Unresolvable(body)
+    for op in (":-", "-"):
+        if rest.startswith(op):
+            return _interpolate(rest[len(op) :])
+    for op in (":+", "+"):
+        # The alternative value applies only when the variable is set; it isn't on a runner.
+        if rest.startswith(op):
+            return ""
+    # `:?` / `?` make compose stop with an error when the variable is unset; anything else is
+    # syntax this resolver doesn't know.
+    raise _Unresolvable(body)
+
+
+def _interpolate(value: str) -> str:
+    out: list[str] = []
+    i = 0
+    while i < len(value):
+        ch = value[i]
+        if ch != "$":
+            out.append(ch)
+            i += 1
+            continue
+        if value.startswith("$$", i):
+            out.append("$")
+            i += 2
+            continue
+        if value.startswith("${", i):
+            end = _closing_brace(value, i + 2)
+            if end < 0:
+                raise _Unresolvable(value)
+            out.append(_resolve_braced(value[i + 2 : end]))
+            i = end + 1
+            continue
+        m = _VAR_NAME_RE.match(value, i + 1)
+        if m:
+            raise _Unresolvable(m.group(0))
+        out.append(ch)
+        i += 1
+    return "".join(out)
 
 
 def resolve_compose_value(value: str) -> str | None:
     """
-    Resolve a compose environment value for use on a CI runner.
+    Resolve a compose value (an environment value, image or port) for use on a CI runner.
 
-    ``${VAR:-default}`` and ``${VAR-default}`` resolve to the default. A bare
-    ``${VAR}`` or ``$VAR`` cannot be resolved without the developer's shell, so
-    it returns None and the caller drops the key.
+    Compose interpolates ``${...}`` anywhere in a value, from the developer's shell
+    and ``.env`` file; neither exists on a runner, so every variable counts as unset:
+
+    - ``${VAR:-default}`` and ``${VAR-default}`` resolve to the default (which may
+      itself be interpolated).
+    - ``${VAR:+alt}`` and ``${VAR+alt}`` resolve to an empty string.
+    - ``$$`` is a literal ``$``.
+    - ``${VAR}``, ``$VAR``, ``${VAR:?err}`` and ``${VAR?err}`` can't be resolved, so
+      the whole value returns None and the caller drops the key.
     """
-    m = _INTERPOLATION_RE.match(value.strip())
-    if not m:
-        return value
-    if m.group(2) is not None:
-        return m.group(2)
-    return None
+    try:
+        return _interpolate(value.strip())
+    except _Unresolvable:
+        return None

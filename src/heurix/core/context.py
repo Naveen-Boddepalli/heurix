@@ -27,6 +27,8 @@ class LanguageContext(BaseModel):
     language: str  # "python", "node", "rust", "go", "cpp"
     runtime_version: str  # "3.12", "20.x", "1.78"
     version_source: str  # ".python-version", "pyproject.toml", ".nvmrc"
+    # The range the version came from (`engines.node`, `requires-python`), when it came from one.
+    version_range: str | None = None
     package_manager: str  # "uv", "poetry", "npm", "pnpm", "yarn", "bun", "cargo", "gomod", "cmake"
     install_cmd: str
     build_cmd: str | None = None
@@ -73,6 +75,7 @@ class MonorepoPackage(BaseModel):
     package_manager: str
     runtime_version: str = ""
     version_source: str = ""
+    version_range: str | None = None
     install_cmd: str | None = None
     build_cmd: str | None = None
     test_cmd: str | None = None
@@ -112,6 +115,11 @@ class ProjectContext(BaseModel):
     policy_config: dict[str, Any] = Field(default_factory=dict)
     # True when the root Cargo.toml declares [workspace]: members share ./target
     cargo_workspace: bool = False
+    # Renovate's config file when the repository uses Renovate for dependency updates; Heurix then
+    # leaves out dependabot.yml.
+    renovate_config: str | None = None
+    # Manifests of ecosystems Heurix doesn't support yet, as "deno.json (Deno)".
+    unsupported_markers: list[str] = Field(default_factory=list)
 
     def sync_required_secrets(self) -> None:
         """Synchronize test_secrets and deployment_secrets into required_secrets without duplicates."""

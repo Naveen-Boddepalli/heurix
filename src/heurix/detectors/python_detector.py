@@ -564,6 +564,7 @@ class PythonDetector(BaseDetector):
         # 1. Determine Runtime Version
         runtime_version = "3.12"
         version_source = "default"
+        version_range: str | None = None
 
         py_ver_path = _join(base_dir, ".python-version")
         tool_ver_path = _join(base_dir, ".tool-versions")
@@ -601,6 +602,7 @@ class PythonDetector(BaseDetector):
                 if match:
                     runtime_version = match.group(1)
                     version_source = "pyproject.toml"
+                    version_range = str(req_python)
 
         if version_source == "default" and base_dir != "." and root_version and root_version[1] != "default":
             runtime_version, version_source = root_version
@@ -949,6 +951,7 @@ class PythonDetector(BaseDetector):
             language="python",
             runtime_version=runtime_version,
             version_source=version_source,
+            version_range=version_range,
             package_manager=package_manager,
             install_cmd=install_cmd,
             test_cmd=test_cmd,
@@ -977,6 +980,7 @@ class PythonDetector(BaseDetector):
                     package_manager=package_manager,
                     runtime_version=runtime_version,
                     version_source=version_source,
+                    version_range=version_range,
                     install_cmd=install_cmd,
                     build_cmd=None,
                     test_cmd=test_cmd,

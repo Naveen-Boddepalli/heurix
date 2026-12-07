@@ -6,6 +6,9 @@ using structural ruamel.yaml AST traversal.
 
 from __future__ import annotations
 
+import fnmatch
+import json
+import posixpath
 import re
 from collections.abc import Mapping, Sequence
 from dataclasses import dataclass, field
@@ -18,6 +21,7 @@ from heurix.core.context import ProjectContext
 from heurix.core.lockfile import LOCK_COMMAND, LOCKFILE_PATH, LockfileError, load_lockfile, workflow_action_refs
 from heurix.core.merger import CONFLICT_JOB_PREFIX
 from heurix.core.policy import HeurixPolicy, StepPolicy, normalize_service_name
+from heurix.core.versions import satisfies_range, versions_match
 
 _MATRIX_REF_RE = re.compile(r"\bmatrix\.([A-Za-z0-9_-]+)\b")
 _ENV_REF_RE = re.compile(r"\benv\.([A-Za-z0-9_-]+)\b")
@@ -26,6 +30,9 @@ _E2E_JOB_SUFFIX_RE = re.compile(r"-e2e-\d+$")
 
 _SHELL_WRAPPERS = frozenset({"sudo", "env", "time", "command", "nohup", "corepack", "npx", "bunx"})
 _SHELL_KEYWORDS = frozenset({"then", "do", "else", "elif", "!"})
+# Version sources that give a range rather than one version; any workflow version in the
+# range satisfies them.
+_RANGE_VERSION_SOURCES = frozenset({"package.json (engines)", "pyproject.toml"})
 _KNOWN_PM_COMMANDS = frozenset({"uv", "pnpm", "poetry", "bun", "yarn", "npm", "pip"})
 
 
@@ -70,6 +77,7 @@ SETUP_ACTION_SPECS: dict[str, tuple[str, tuple[str, ...], bool]] = {
 PACKAGE_MANAGER_ACTIONS: dict[str, str] = {
     "astral-sh/setup-uv": "uv",
     "pnpm/action-setup": "pnpm",
+    "pnpm/setup": "pnpm",
     "snok/install-poetry": "poetry",
     "oven-sh/setup-bun": "bun",
 }
@@ -161,6 +169,9 @@ class WorkflowASTInfo:
     job_package_managers: dict[str, set[str]] = field(default_factory=dict)
     job_runs_on: dict[str, set[str]] = field(default_factory=dict)
     job_steps: dict[str, list[tuple[str | None, str | None, str | None]]] = field(default_factory=dict)
+    # Language -> jobs whose setup action takes the version from a file (`node-version-file`) or
+    # from an expression this can't resolve (`${{ steps.toolchain.outputs.version }}`).
+    version_file_jobs: dict[str, set[str]] = field(default_factory=dict)
 
 
 def _normalize_working_dir(raw_wd: Any) -> str:
@@ -242,6 +253,20 @@ def _resolve_version_expr(
         return resolved
 
     return _collect_version_values(raw_val)
+
+
+_RUNTIME_CONTEXT_RE = re.compile(r"\b(?:steps|needs|inputs|vars|env|github|fromJSON)\b")
+
+
+def _is_runtime_expression(raw: Any) -> bool:
+    """
+    True for an expression whose value only exists when the workflow runs
+    (`${{ steps.toolchain.outputs.version }}`). A `matrix.` reference to a key the job doesn't
+    define isn't one: it is empty on GitHub too.
+    """
+    if not isinstance(raw, str) or "${{" not in raw:
+        return False
+    return bool(_RUNTIME_CONTEXT_RE.search(_MATRIX_REF_RE.sub("", raw)))
 
 
 def _split_shell_segments(line: str) -> list[str]:
@@ -357,6 +382,7 @@ def inspect_workflow_ast(doc: Any) -> WorkflowASTInfo:
     job_package_managers: dict[str, set[str]] = {}
     job_runs_on: dict[str, set[str]] = {}
     job_steps: dict[str, list[tuple[str | None, str | None, str | None]]] = {}
+    version_file_jobs: dict[str, set[str]] = {}
 
     if not isinstance(doc, Mapping):
         return WorkflowASTInfo(
@@ -373,6 +399,7 @@ def inspect_workflow_ast(doc: Any) -> WorkflowASTInfo:
             job_package_managers=job_package_managers,
             job_runs_on=job_runs_on,
             job_steps=job_steps,
+            version_file_jobs=version_file_jobs,
         )
 
     raw_workflow_env = doc.get("env")
@@ -393,6 +420,7 @@ def inspect_workflow_ast(doc: Any) -> WorkflowASTInfo:
             job_package_managers=job_package_managers,
             job_runs_on=job_runs_on,
             job_steps=job_steps,
+            version_file_jobs=version_file_jobs,
         )
 
     for job_id, job in jobs.items():
@@ -508,6 +536,14 @@ def inspect_workflow_ast(doc: Any) -> WorkflowASTInfo:
 
             job_step_sigs.append((action if action else None, lower_name, norm_run_val))
 
+            # pnpm/setup installs the runtime as well: `runtime: node@26`.
+            if action == "pnpm/setup" and isinstance(with_cfg.get("runtime"), str):
+                runtime_raw = with_cfg["runtime"].strip()
+                if runtime_raw.lower().startswith("node@"):
+                    node_versions = _resolve_version_expr(runtime_raw[len("node@") :], matrix, step_env)
+                    runtime_versions["node"].update(node_versions)
+                    job_rt["node"].update(node_versions)
+
             # Runtime versions from setup actions
             if action in SETUP_ACTION_SPECS:
                 lang, version_keys, requires_pinned = SETUP_ACTION_SPECS[action]
@@ -516,7 +552,11 @@ def inspect_workflow_ast(doc: Any) -> WorkflowASTInfo:
 
                 for vkey in version_keys:
                     if vkey in with_cfg:
-                        extracted.update(_resolve_version_expr(with_cfg.get(vkey), matrix, step_env))
+                        raw_version = with_cfg.get(vkey)
+                        resolved_versions = _resolve_version_expr(raw_version, matrix, step_env)
+                        extracted.update(resolved_versions)
+                        if not resolved_versions and _is_runtime_expression(raw_version):
+                            has_version_file = True
                     if f"{vkey}-file" in with_cfg and with_cfg.get(f"{vkey}-file"):
                         has_version_file = True
 
@@ -525,6 +565,8 @@ def inspect_workflow_ast(doc: Any) -> WorkflowASTInfo:
                     if ref_lower in {"stable", "beta", "nightly"} or ref_lower[0].isdigit():
                         extracted.add(action_ref)
 
+                if has_version_file and not extracted:
+                    version_file_jobs.setdefault(lang, set()).add(job_name)
                 if extracted:
                     runtime_versions[lang].update(extracted)
                     job_rt[lang].update(extracted)
@@ -548,7 +590,226 @@ def inspect_workflow_ast(doc: Any) -> WorkflowASTInfo:
         job_package_managers=job_package_managers,
         job_runs_on=job_runs_on,
         job_steps=job_steps,
+        version_file_jobs=version_file_jobs,
     )
+
+
+_NODE_PMS = frozenset({"npm", "pnpm", "yarn", "bun"})
+# Subcommands that aren't script names when they follow a package manager directly.
+_PM_BUILTINS = frozenset(
+    {
+        "install",
+        "i",
+        "ci",
+        "add",
+        "remove",
+        "exec",
+        "dlx",
+        "x",
+        "run",
+        "run-script",
+        "test",
+        "t",
+        "workspaces",
+        "workspace",
+        "why",
+        "list",
+        "ls",
+        "publish",
+        "pack",
+        "audit",
+        "outdated",
+        "update",
+        "up",
+        "rebuild",
+        "config",
+        "set",
+        "cache",
+        "store",
+        "init",
+        "create",
+    }
+)
+
+
+def _clean_scope(raw: str, base: str) -> str | None:
+    """A workspace scope from a `--filter` / `--workspace` / `--manifest-path` value, or None."""
+    value = raw.strip().strip("'\"").strip("{}").rstrip(".")
+    if not value or "${{" in value or value.startswith("!"):
+        return None
+    if not (value.startswith("./") or "/" in value or value in (".", "./")):
+        return None  # a package name, not a path
+    joined = posixpath.normpath(posixpath.join(base, value)) if base != "." else posixpath.normpath(value)
+    return "." if joined in ("", ".") else joined.lstrip("/")
+
+
+def _option_values(tokens: Sequence[str], names: Sequence[str]) -> list[str]:
+    values: list[str] = []
+    for i, tok in enumerate(tokens):
+        for name in names:
+            if tok == name and i + 1 < len(tokens):
+                values.append(tokens[i + 1])
+            elif tok.startswith(f"{name}="):
+                values.append(tok.split("=", 1)[1])
+    return values
+
+
+class WorkspaceCoverage:
+    """
+    Packages that a workflow's workspace-wide commands already build or test.
+
+    A repository that runs `cargo test --workspace` or `pnpm -r run test` from its root covers
+    every member, so `hx check` doesn't ask for a job per package. Commands come from every
+    workflow, since repositories often test packages in a workflow of their own.
+    """
+
+    def __init__(self, repo_root: Path, yaml: YAML) -> None:
+        self.root = repo_root
+        self.yaml = yaml
+        self.scopes: set[tuple[str, str]] = set()
+        self._scripts_cache: dict[str, dict[str, str]] = {}
+        self._collect()
+
+    def covers(self, language: str, working_dir: str) -> bool:
+        wd = _normalize_working_dir(working_dir) or "."
+        for lang, scope in self.scopes:
+            if lang != language:
+                continue
+            if scope == "." or wd == scope or wd.startswith(f"{scope}/") or fnmatch.fnmatchcase(wd, scope):
+                return True
+        return False
+
+    def _collect(self) -> None:
+        wf_dir = self.root / ".github" / "workflows"
+        if not wf_dir.is_dir():
+            return
+        for wf in sorted(wf_dir.iterdir()):
+            if wf.suffix.lower() not in (".yml", ".yaml") or not wf.is_file():
+                continue
+            try:
+                doc = self.yaml.load(wf.read_text(encoding="utf-8", errors="replace"))
+            except Exception:
+                continue
+            jobs = doc.get("jobs") if isinstance(doc, Mapping) else None
+            if not isinstance(jobs, Mapping):
+                continue
+            for job in jobs.values():
+                if not isinstance(job, Mapping):
+                    continue
+                job_wd = "."
+                defaults = job.get("defaults")
+                if isinstance(defaults, Mapping) and isinstance(defaults.get("run"), Mapping):
+                    job_wd = _normalize_working_dir(defaults["run"].get("working-directory")) or "."
+                steps = job.get("steps")
+                if not isinstance(steps, Sequence) or isinstance(steps, (str, bytes)):
+                    continue
+                for step in steps:
+                    if not isinstance(step, Mapping) or not isinstance(step.get("run"), str):
+                        continue
+                    wd = _normalize_working_dir(step.get("working-directory")) or job_wd
+                    if "${{" in wd:
+                        wd = "."
+                    self._scan_script(step["run"], wd, depth=0, seen=set())
+
+    def _package_scripts(self, wd: str) -> dict[str, str]:
+        if wd not in self._scripts_cache:
+            scripts: dict[str, str] = {}
+            pkg = self.root / wd / "package.json"
+            try:
+                data = json.loads(pkg.read_text(encoding="utf-8-sig"))
+                raw = data.get("scripts") if isinstance(data, dict) else None
+                if isinstance(raw, dict):
+                    scripts = {str(k): str(v) for k, v in raw.items() if isinstance(v, str)}
+            except (OSError, ValueError):
+                pass
+            self._scripts_cache[wd] = scripts
+        return self._scripts_cache[wd]
+
+    def _scan_script(self, script: str, wd: str, *, depth: int, seen: set[tuple[str, str]]) -> None:
+        for raw_line in script.splitlines():
+            line = raw_line.strip()
+            if not line or line.startswith("#"):
+                continue
+            for seg in _split_shell_segments(line):
+                self._scan_command(seg, wd, depth=depth, seen=seen)
+
+    def _scan_command(self, seg: str, wd: str, *, depth: int, seen: set[tuple[str, str]]) -> None:
+        tokens = [t.strip("'\"") for t in seg.split()]
+        while tokens and (tokens[0] in _SHELL_KEYWORDS or _ENV_ASSIGN_RE.match(tokens[0])):
+            tokens = tokens[1:]
+        if not tokens:
+            return
+        lowered = [t.lower() for t in tokens]
+
+        # Rust: `cargo test --workspace`, also through `${{ env.CARGO }}` (cross).
+        if ("--workspace" in lowered or "--all" in lowered) and ("cargo" in seg.lower()):
+            manifests = _option_values(tokens, ["--manifest-path"])
+            scope = wd
+            if manifests:
+                manifest_dir = _clean_scope(posixpath.dirname(manifests[0]) or ".", wd)
+                scope = manifest_dir or wd
+            self.scopes.add(("rust", scope))
+            return
+
+        cmd = lowered[0].rsplit("/", 1)[-1]
+        rest = lowered[1:]
+        if cmd in ("npx", "corepack") and rest:
+            cmd, rest, tokens = rest[0], rest[1:], tokens[1:]
+        if cmd in _NODE_PMS and rest and rest[0] in ("exec", "dlx", "x"):
+            cmd, rest, tokens = (rest[1], rest[2:], tokens[2:]) if len(rest) > 1 else (cmd, [], tokens)
+        if cmd in _NODE_PMS and rest and rest[0] in ("turbo", "nx", "lerna"):
+            # `pnpm turbo run test`: package managers run a workspace binary by name.
+            cmd, rest, tokens = rest[0], rest[1:], tokens[1:]
+
+        if cmd == "turbo" or (cmd == "nx" and rest[:1] and rest[0] in ("run-many", "affected")):
+            self.scopes.add(("node", wd))
+            return
+        if cmd == "lerna" and rest[:1] and rest[0] in ("run", "exec"):
+            self.scopes.add(("node", wd))
+            return
+        if cmd not in _NODE_PMS:
+            return
+
+        if cmd == "pnpm":
+            filters = _option_values(tokens, ["--filter", "-F"])
+            path_scopes = [sc for f in filters if (sc := _clean_scope(f, wd))]
+            if path_scopes:
+                self.scopes.update(("node", sc) for sc in path_scopes)
+                return
+            if "-r" in rest or "--recursive" in rest:
+                self.scopes.add(("node", wd))
+                return
+        elif cmd == "npm":
+            if "--workspaces" in rest or "-ws" in rest:
+                self.scopes.add(("node", wd))
+                return
+            path_scopes = [sc for w in _option_values(tokens, ["--workspace", "-w"]) if (sc := _clean_scope(w, wd))]
+            if path_scopes:
+                self.scopes.update(("node", sc) for sc in path_scopes)
+                return
+        elif cmd == "yarn" and rest[:2] == ["workspaces", "foreach"]:
+            self.scopes.add(("node", wd))
+            return
+
+        # A package script: follow it, so `pnpm run test:adapters` counts as what it runs.
+        script_name: str | None = None
+        args = [t for t in tokens[1:] if not t.startswith("-")]
+        if args:
+            first = args[0].lower()
+            if first in ("run", "run-script"):
+                script_name = args[1] if len(args) > 1 else None
+            elif first in ("test", "t"):
+                script_name = "test"
+            elif first not in _PM_BUILTINS and cmd in ("pnpm", "yarn"):
+                script_name = args[0]
+        if script_name is None or depth >= 4:
+            return
+        key = (wd, script_name)
+        if key in seen:
+            return
+        body = self._package_scripts(wd).get(script_name)
+        if body:
+            self._scan_script(body, wd, depth=depth + 1, seen=seen | {key})
 
 
 class DriftDetector:
@@ -572,13 +833,16 @@ class DriftDetector:
         version_source: str,
         package_manager: str,
         matrix_versions: Sequence[str],
+        version_range: str | None = None,
+        coverage: WorkspaceCoverage | None = None,
     ) -> None:
         """Verify working-directory, runtime/matrix versions, and package manager for one build unit."""
         lang_key = language.lower()
         pm = package_manager.lower()
         wd = _normalize_working_dir(working_dir) or "."
 
-        if wd != "." and wd not in ast_info.working_dirs:
+        covered = wd != "." and coverage is not None and coverage.covers(lang_key, wd)
+        if wd != "." and wd not in ast_info.working_dirs and not covered:
             findings.append(
                 DriftFinding(
                     file_path=rel_path,
@@ -606,10 +870,12 @@ class DriftDetector:
                 found_versions.update(ast_info.job_runtime_versions.get(jid, {}).get(lang_key, set()))
                 found_pms.update(ast_info.job_package_managers.get(jid, set()))
             check_unpinned = ast_info.unpinned_jobs.get(lang_key, set()).intersection(matching_jobs)
+            reads_version_file = bool(ast_info.version_file_jobs.get(lang_key, set()).intersection(matching_jobs))
         else:
             found_versions = ast_info.runtime_versions.get(lang_key, set())
             found_pms = ast_info.package_managers
             check_unpinned = ast_info.unpinned_jobs.get(lang_key, set())
+            reads_version_file = bool(ast_info.version_file_jobs.get(lang_key))
 
         # Runtime & matrix version checks
         if lang_key in ast_info.runtime_versions:
@@ -630,34 +896,61 @@ class DriftDetector:
                 and not found_versions
             )
 
-            if expected_versions and not skip_bun:
-                missing_vers = [v for v in expected_versions if v not in found_versions]
-                pkg_suffix = f" for '{wd}'" if wd != "." else ""
-                src_label = version_source or "manifest"
-                if missing_vers:
-                    for exp_ver in missing_vers:
-                        findings.append(
-                            DriftFinding(
-                                file_path=rel_path,
-                                issue=(
-                                    f"Runtime version mismatch{pkg_suffix}: codebase specifies "
-                                    f"{language} {exp_ver} ({src_label}), not found in workflow."
-                                ),
-                                severity="WARNING",
-                                recommendation=f"Run 'hx generate' to update {language} version.",
-                            )
+            pkg_suffix = f" for '{wd}'" if wd != "." else ""
+            src_label = version_source or "manifest"
+            # A setup step that reads `node-version-file` (or the Python/Go equivalent) follows
+            # the repository's own version file, so there's nothing to compare.
+            range_spec = version_range if version_source in _RANGE_VERSION_SOURCES else None
+            compare_exact = bool(expected_versions) and not skip_bun
+            if reads_version_file:
+                compare_exact = False
+            elif range_spec and compare_exact and found_versions:
+                # A range from engines.node or requires-python: any version the workflow sets up
+                # inside it is fine. Aliases such as `lts/*` can't be judged and don't count.
+                compare_exact = False
+                verdicts = [satisfies_range(v, range_spec) for v in found_versions]
+                if not any(verdicts) and False in verdicts:
+                    findings.append(
+                        DriftFinding(
+                            file_path=rel_path,
+                            issue=(
+                                f"Runtime version mismatch{pkg_suffix}: codebase requires {language} "
+                                f"{range_spec} ({src_label}); the workflow sets up "
+                                f"{', '.join(sorted(found_versions))}."
+                            ),
+                            severity="WARNING",
+                            recommendation=f"Run 'hx generate' to update {language} version.",
                         )
-                elif check_unpinned:
-                    pin_target = ", ".join(expected_versions)
-                    for job_name in sorted(check_unpinned):
-                        findings.append(
-                            DriftFinding(
-                                file_path=rel_path,
-                                issue=f"Unpinned {language} setup step in job '{job_name}': missing version pin.",
-                                severity="WARNING",
-                                recommendation=f"Pin {language} {pin_target} across all workflow jobs.",
-                            )
+                    )
+
+            missing_vers = (
+                [v for v in expected_versions if not any(versions_match(v, f) for f in found_versions)]
+                if compare_exact
+                else []
+            )
+            for exp_ver in missing_vers:
+                findings.append(
+                    DriftFinding(
+                        file_path=rel_path,
+                        issue=(
+                            f"Runtime version mismatch{pkg_suffix}: codebase specifies "
+                            f"{language} {exp_ver} ({src_label}), not found in workflow."
+                        ),
+                        severity="WARNING",
+                        recommendation=f"Run 'hx generate' to update {language} version.",
+                    )
+                )
+            if not missing_vers and expected_versions and not skip_bun and check_unpinned:
+                pin_target = range_spec or ", ".join(expected_versions)
+                for job_name in sorted(check_unpinned):
+                    findings.append(
+                        DriftFinding(
+                            file_path=rel_path,
+                            issue=f"Unpinned {language} setup step in job '{job_name}': missing version pin.",
+                            severity="WARNING",
+                            recommendation=f"Pin {language} {pin_target} across all workflow jobs.",
                         )
+                    )
 
         # Package manager checks
         if pm in PACKAGE_MANAGER_CHECKS:
@@ -714,6 +1007,7 @@ class DriftDetector:
             if job_pol.runner and job_pol.runner.strip():
                 runner_overrides[str(jid)] = job_pol.runner.strip()
 
+        coverage = WorkspaceCoverage(self.root, self.yaml)
         for rel_path, _expected_content in synthesized_files.items():
             file_path = self.root / rel_path
 
@@ -921,6 +1215,8 @@ class DriftDetector:
                     version_source=pkg.version_source,
                     package_manager=pkg.package_manager,
                     matrix_versions=pkg.matrix_versions,
+                    version_range=pkg.version_range,
+                    coverage=coverage,
                 )
 
             for lang in context.languages:
@@ -943,6 +1239,8 @@ class DriftDetector:
                     version_source=lang.version_source,
                     package_manager=lang.package_manager,
                     matrix_versions=lang.matrix_versions,
+                    version_range=lang.version_range,
+                    coverage=coverage,
                 )
 
         findings.extend(self._check_lockfile_coverage())

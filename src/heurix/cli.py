@@ -120,6 +120,21 @@ def _synthesize_or_exit(
         raise typer.Exit(code=1) from e
 
 
+def _nothing_detected(context: ProjectContext) -> str | None:
+    """
+    Why there's nothing to generate or check, or None when there is.
+
+    `generate` and `check` share this, so `check` doesn't demand files that `generate` refuses
+    to write. It names what it found instead of saying there's no code.
+    """
+    if context.languages or context.containers:
+        return None
+    if context.unsupported_markers:
+        found = ", ".join(context.unsupported_markers)
+        return f"Found {found}; Heurix doesn't support that yet, so there is no CI to generate or check."
+    return "No language manifests, test files or Dockerfiles detected in repository."
+
+
 def _print_context_warnings(context: ProjectContext, out: Console | None = None) -> None:
     """Show problems found while scanning (bad manifests, invalid policy)."""
     for warning in context.warnings:
@@ -175,12 +190,13 @@ def _run_generate(
         _print_context_warnings(context)
 
     # 3. Guard against empty / no-code repository
-    if not context.languages and not context.containers and not allow_empty:
+    nothing = _nothing_detected(context)
+    if nothing and not allow_empty:
         console.print(
             Panel.fit(
-                "[yellow]No language manifests, test files or Dockerfiles detected in repository.[/yellow]\n"
-                "[dim]Refusing to generate empty workflows in a directory with no code. Pass --allow-empty to override.[/dim]",
-                title="Empty Repository",
+                f"[yellow]{escape(nothing)}[/yellow]\n"
+                "[dim]Refusing to generate empty workflows. Pass --allow-empty to override.[/dim]",
+                title="Nothing to Generate" if context.unsupported_markers else "Empty Repository",
                 border_style="yellow",
             )
         )
@@ -501,14 +517,19 @@ def check(
         raise typer.Exit(code=1)
     _print_context_warnings(context, out)
     policy = HeurixPolicy.from_raw(context.policy_config)
-    synthesized = _synthesize_or_exit(
-        context,
-        include_k8s=bool(policy.ci.include_k8s),
-        include_dependabot=policy.ci.include_dependabot,
-        out=out,
-    )
-
-    findings = DriftDetector(repo_path).check_drift(context, synthesized)
+    nothing = _nothing_detected(context)
+    findings: list[DriftFinding] = []
+    if nothing:
+        # The same guard as `generate`: there is nothing Heurix would write, so nothing drifts.
+        out.print(f"[yellow]{escape(nothing)}[/yellow] [dim]Skipping drift checks.[/dim]")
+    else:
+        synthesized = _synthesize_or_exit(
+            context,
+            include_k8s=bool(policy.ci.include_k8s),
+            include_dependabot=policy.ci.include_dependabot,
+            out=out,
+        )
+        findings = DriftDetector(repo_path).check_drift(context, synthesized)
     if security:
         findings.extend(audit_workflows(repo_path))
 
@@ -517,11 +538,15 @@ def check(
     elif output_format == "sarif":
         typer.echo(render_sarif(findings))
     else:
-        _print_findings_text(findings, security=security)
+        _print_findings_text(findings, security=security, drift_checked=not nothing)
     raise typer.Exit(code=1 if findings else 0)
 
 
-def _print_findings_text(findings: list[DriftFinding], *, security: bool) -> None:
+def _print_findings_text(findings: list[DriftFinding], *, security: bool, drift_checked: bool = True) -> None:
+    if not findings and not drift_checked:
+        if security:
+            console.print("[bold green]✔ No security issues found.[/bold green]")
+        return
     if not findings:
         extra = ", and no security issues were found" if security else ""
         console.print(
@@ -663,6 +688,7 @@ include_k8s = __INCLUDE_K8S__  # also controls whether `hx check` verifies k8s/ 
 # timeout_minutes = 60   # timeout-minutes for generated jobs
 # paths_ignore = ["docs/**", "**/*.md"]  # skip CI when only these files change
 # paths = ["src/**", "tests/**"]         # run CI only for these files (replaces the monorepo filter)
+# workflow = "tests.yml"  # the CI workflow's file name in .github/workflows, if it isn't ci.yml
 #
 # [ci.action_shas]
 # "actions/checkout" = "<40-char-commit-sha>"

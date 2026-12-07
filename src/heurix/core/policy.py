@@ -230,6 +230,25 @@ class CiPolicy(_PolicyBase):
     # monorepo filter; `paths_ignore` skips CI when only matching files change.
     paths: list[_PathPattern] | None = None
     paths_ignore: list[_PathPattern] = Field(default_factory=list, alias="paths-ignore")
+    # File name of the CI workflow under .github/workflows, for repositories whose CI isn't
+    # ci.yml (`tests.yaml`, `main.yml`). Generation merges into it and `hx check` reads it.
+    workflow: str | None = None
+
+    @field_validator("workflow", mode="before")
+    @classmethod
+    def _validate_workflow(cls, val: Any) -> Any:
+        if val is None:
+            return None
+        if not isinstance(val, str):
+            raise ValueError("workflow must be a file name such as 'tests.yml'")
+        name = val.strip()
+        if name.startswith(".github/workflows/"):
+            name = name[len(".github/workflows/") :]
+        if not name or "/" in name or "\\" in name or name.startswith("."):
+            raise ValueError("workflow must be a file name inside .github/workflows, such as 'tests.yml'")
+        if not name.lower().endswith((".yml", ".yaml")):
+            raise ValueError("workflow must end in .yml or .yaml")
+        return name
 
     @field_validator("env", mode="before")
     @classmethod

@@ -82,6 +82,17 @@ include_k8s = true
 # node = "24.x"
 ```
 
+### CI workflow name
+
+Heurix writes and checks `.github/workflows/ci.yml`. If your CI workflow already has another name, point Heurix at it instead of adding a second workflow:
+
+```toml
+[ci]
+workflow = "tests.yaml"
+```
+
+`hx generate` merges into that file, and `hx check` reads it. Repositories that use Renovate get no `dependabot.yml`, and `hx check` doesn't ask for one.
+
 ### CI path filters
 
 By default, a new workflow for a monorepo without a root package gets a `paths:` filter covering root files, `.github/workflows/**`, and each package; other repos run CI on every change. An existing `ci.yml` keeps its triggers as you wrote them. You can control this in `[ci]`:

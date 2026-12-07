@@ -6,8 +6,8 @@ From a single `ProjectContext` Intermediate Representation, Heurix synthesizes t
 
 - Pins exact runtime setup actions (`actions/setup-python@v7.1.0`, `astral-sh/setup-uv@v10.4.0`, `actions/setup-node@v7`, `pnpm/action-setup@v6`, `oven-sh/setup-bun@v2`, `dtolnay/rust-toolchain@stable`, `actions/setup-go@v7`).
 - Enables package manager caching (`cache: 'pnpm'`, `Swatinem/rust-cache@v2`, `enable-cache: true`).
-- Injects `services:` containers (`postgres:16-alpine`, `redis:7-alpine`, etc.) with Docker health checks (`pg_isready`, `redis-cli ping`) and ports.
-- Wires non-sensitive defaults from `.env.example` into `env:` and sensitive variables into `${{ secrets.KEY }}`.
+- Injects `services:` containers (`postgres:16-alpine`, `redis:7-alpine`, etc.) with Docker health checks (`pg_isready`, `redis-cli ping`) and ports, only on the jobs that use them. From compose files it takes backing services only, never a service compose builds (see [Docker & Compose](heuristics.md#6-docker--compose-dockerdetector)).
+- Wires non-sensitive defaults from `.env.example` into the build and test steps' `env:` and sensitive variables into `${{ secrets.KEY }}`.
 - Adds `deploy_vercel` or `deploy_firebase` jobs (with `needs: test`) when cloud targets (`vercel.json`, `firebase.json`, `.firebaserc`) are present.
 - Hardens every new workflow: `permissions: contents: read`, a `concurrency` group per branch or PR (a new push cancels a superseded pull-request run, never a run on a pushed branch, so deploys aren't cut off), `timeout-minutes` on each job (60, or `[ci].timeout_minutes`), and `persist-credentials: false` on checkout. Existing workflows get these only with `[ci] harden = true` (see [Hardening existing workflows](getting-started.md#hardening-existing-workflows)).
 

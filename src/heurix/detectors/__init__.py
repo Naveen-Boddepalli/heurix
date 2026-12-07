@@ -5,6 +5,7 @@ Modular detectors for Heurix.
 from __future__ import annotations
 
 import configparser
+import json
 import sys
 from pathlib import Path
 
@@ -101,6 +102,61 @@ def stable_repo_name(root: Path) -> str:
     return root.name
 
 
+RENOVATE_CONFIG_FILES = (
+    "renovate.json",
+    "renovate.json5",
+    ".github/renovate.json",
+    ".github/renovate.json5",
+    ".gitlab/renovate.json",
+    ".gitlab/renovate.json5",
+    ".renovaterc",
+    ".renovaterc.json",
+    ".renovaterc.json5",
+)
+
+# Root manifests of ecosystems Heurix doesn't generate CI for, so commands can name what they found.
+UNSUPPORTED_MARKERS = (
+    ("deno.json", "Deno"),
+    ("deno.jsonc", "Deno"),
+    ("pom.xml", "Java (Maven)"),
+    ("build.gradle", "Java/Kotlin (Gradle)"),
+    ("build.gradle.kts", "Kotlin (Gradle)"),
+    ("Gemfile", "Ruby"),
+    ("composer.json", "PHP"),
+    ("mix.exs", "Elixir"),
+    ("Package.swift", "Swift"),
+    ("pubspec.yaml", "Dart"),
+    ("build.sbt", "Scala"),
+    ("stack.yaml", "Haskell"),
+    ("dune-project", "OCaml"),
+    ("build.zig", "Zig"),
+)
+
+
+def find_renovate_config(root: Path) -> str | None:
+    """The repository's Renovate config file, or `package.json` when it holds a `renovate` key."""
+    for name in RENOVATE_CONFIG_FILES:
+        if (root / name).is_file():
+            return name
+    try:
+        data = json.loads((root / "package.json").read_text(encoding="utf-8-sig"))
+    except (OSError, ValueError):
+        return None
+    return "package.json" if isinstance(data, dict) and "renovate" in data else None
+
+
+def _unsupported_markers(root: Path) -> list[str]:
+    found = [f"{name} ({label})" for name, label in UNSUPPORTED_MARKERS if (root / name).is_file()]
+    try:
+        entries = sorted(p.name for p in root.iterdir() if p.is_file())
+    except OSError:
+        entries = []
+    dotnet = [n for n in entries if n.endswith((".sln", ".slnx", ".csproj", ".fsproj"))]
+    if dotnet:
+        found.append(f"{dotnet[0]} (.NET)")
+    return found
+
+
 def analyze_repository(root_dir: str | Path) -> ProjectContext:
     """
     Scans and analyzes repository, producing the ProjectContext IR.
@@ -157,6 +213,13 @@ def analyze_repository(root_dir: str | Path) -> ProjectContext:
         except Exception as e:
             context.policy_error = f"Failed to parse .heurix.toml: {e}"
             context.add_warning(f"{context.policy_error}. Policy overrides were NOT applied.")
+
+    context.renovate_config = find_renovate_config(root_path)
+    if context.renovate_config:
+        context.add_explain(
+            f"Renovate handles dependency updates ({context.renovate_config}), so dependabot.yml is left out"
+        )
+    context.unsupported_markers = _unsupported_markers(root_path)
 
     # Runs after policy so [services].exclude can target either a compose name
     # (e.g. "db") or a canonical name (e.g. "postgres") before duplicates merge.

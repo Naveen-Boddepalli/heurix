@@ -415,15 +415,18 @@ class NodeDetector(BaseDetector):
         node_engine = engines_raw.get("node") if isinstance(engines_raw, dict) else None
         matrix_versions = _extract_engines_node_matrix(node_engine)
 
+        version_range: str | None = None
         if version_source == "default":
             if matrix_versions:
                 node_version = matrix_versions[-1]
                 version_source = "package.json (engines)"
+                version_range = str(node_engine)
             elif node_engine:
                 match = re.search(r"(\d+)", str(node_engine))
                 if match:
                     node_version = f"{match.group(1)}.x"
                     version_source = "package.json (engines)"
+                    version_range = str(node_engine)
             elif (netlify_version := _netlify_node_version(indexer, base_dir)) is not None:
                 node_version = netlify_version
                 version_source = "netlify.toml"
@@ -602,6 +605,7 @@ class NodeDetector(BaseDetector):
             language="node",
             runtime_version=node_version,
             version_source=version_source,
+            version_range=version_range,
             package_manager=package_manager,
             install_cmd=install_cmd,
             build_cmd=build_cmd,
@@ -633,6 +637,7 @@ class NodeDetector(BaseDetector):
                     package_manager=package_manager,
                     runtime_version=node_version,
                     version_source=version_source,
+                    version_range=version_range,
                     install_cmd=install_cmd,
                     build_cmd=build_cmd,
                     test_cmd=test_cmd,

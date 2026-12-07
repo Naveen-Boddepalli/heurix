@@ -18,6 +18,7 @@ from ruamel.yaml import YAML
 from typer.testing import CliRunner
 
 from heurix.cli import app
+from heurix.core.drift import WorkspaceCoverage
 from heurix.detectors.node_detector import WORKSPACE_JOB_THRESHOLD, _node_version_for_engines
 
 runner = CliRunner()
@@ -384,3 +385,42 @@ def test_root_with_only_orchestrating_scripts_gets_no_job(tmp_path: Path):
     )
     jobs, _ = _generate(tmp_path)
     assert sorted(_workdir(j) for j in jobs.values()) == ["cli", "www"]
+
+
+def test_root_scripts_that_filter_packages_by_name_get_no_job(tmp_path: Path):
+    root_scripts = {"lint": "bun run --filter frontend lint", "test": "bun run --filter frontend test"}
+    _write(
+        tmp_path,
+        {
+            "package.json": _pkg("template", root_scripts, private=True, workspaces=["frontend", "packages/*"]),
+            "bun.lock": "",
+            "frontend/package.json": _pkg("frontend", {"lint": "biome check", "test": "vitest", "build": "vite build"}),
+            "packages/emails/package.json": _pkg("emails", {"build": "email export"}),
+        },
+    )
+    jobs, _ = _generate(tmp_path)
+    assert sorted(_workdir(j) for j in jobs.values()) == ["frontend", "packages/emails"]
+    assert _check_findings(tmp_path) == []
+
+
+@pytest.mark.parametrize(
+    ("command", "delegates"),
+    [
+        ("pnpm --filter web test", True),
+        ("pnpm --filter ./apps/web test", True),
+        ("npm test -w web", True),
+        ("yarn workspace web test", True),
+        ("bun run --filter '*' test", True),
+        ("turbo run test", True),
+        ("pnpm -r test", True),
+        ("vitest run", False),
+        ("eslint .", False),
+    ],
+)
+def test_delegates_to_members(tmp_path: Path, command: str, delegates: bool):
+    assert WorkspaceCoverage.delegates_to_members(tmp_path, command) is delegates
+
+
+def test_root_script_followed_to_delegating_script(tmp_path: Path):
+    _write(tmp_path, {"package.json": _pkg("root", {"test": "pnpm test:all", "test:all": "pnpm -r test"})})
+    assert WorkspaceCoverage.delegates_to_members(tmp_path, "pnpm test") is True

@@ -834,9 +834,7 @@ class NodeDetector(BaseDetector):
         pm = root_ctx.package_manager
         own_cmds = {kind: getattr(root_ctx, f"{kind}_cmd") for kind in _SCRIPT_KINDS}
         orchestrated = {
-            kind
-            for kind, cmd in own_cmds.items()
-            if cmd and any(lang == "node" for lang, _ in WorkspaceCoverage.script_scopes(root, cmd))
+            kind for kind, cmd in own_cmds.items() if cmd and WorkspaceCoverage.delegates_to_members(root, cmd)
         }
 
         if len(members) > WORKSPACE_JOB_THRESHOLD:

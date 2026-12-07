@@ -666,21 +666,25 @@ class WorkspaceCoverage:
     def __init__(self, repo_root: Path, yaml: YAML | None = None) -> None:
         self.root = Path(repo_root)
         self.scopes: set[tuple[str, str]] = set()
+        # Set when a command runs a script in packages named rather than located
+        # (`pnpm --filter web test`): it delegates to members, but which directories is unknown.
+        self.named_packages = False
         self._scripts_cache: dict[str, dict[str, str]] = {}
         if yaml is not None:
             self._collect(yaml)
 
     @classmethod
-    def script_scopes(cls, repo_root: Path, command: str, working_dir: str = ".") -> set[tuple[str, str]]:
+    def delegates_to_members(cls, repo_root: Path, command: str, working_dir: str = ".") -> bool:
         """
-        The (language, directory) scopes one command covers, following package.json scripts.
+        Whether a command runs scripts in workspace members, following package.json scripts.
 
         `hx generate` uses it to tell a root script that runs the workspace (`turbo run test`,
-        `pnpm -r build`) from one that tests only the root, the same way `hx check` reads them.
+        `pnpm -r build`, `bun run --filter web test`) from one that tests only the root, the
+        same way `hx check` reads them.
         """
         coverage = cls(repo_root)
         coverage._scan_script(command, _normalize_working_dir(working_dir) or ".", depth=0, seen=set())
-        return coverage.scopes
+        return coverage.named_packages or any(lang == "node" for lang, _ in coverage.scopes)
 
     def covers(self, language: str, working_dir: str) -> bool:
         wd = _normalize_working_dir(working_dir) or "."
@@ -788,6 +792,9 @@ class WorkspaceCoverage:
             if path_scopes:
                 self.scopes.update(("node", sc) for sc in path_scopes)
                 return
+            if filters:
+                self.named_packages = True
+                return
             if "-r" in rest or "--recursive" in rest:
                 self.scopes.add(("node", wd))
                 return
@@ -795,9 +802,13 @@ class WorkspaceCoverage:
             if "--workspaces" in rest or "-ws" in rest:
                 self.scopes.add(("node", wd))
                 return
-            path_scopes = [sc for w in _option_values(tokens, ["--workspace", "-w"]) if (sc := _clean_scope(w, wd))]
+            workspaces = _option_values(tokens, ["--workspace", "-w"])
+            path_scopes = [sc for w in workspaces if (sc := _clean_scope(w, wd))]
             if path_scopes:
                 self.scopes.update(("node", sc) for sc in path_scopes)
+                return
+            if workspaces:
+                self.named_packages = True
                 return
         elif cmd == "yarn" and rest[:2] == ["workspaces", "foreach"]:
             self.scopes.add(("node", wd))
@@ -811,6 +822,13 @@ class WorkspaceCoverage:
             if path_scopes:
                 self.scopes.update(("node", sc) for sc in path_scopes)
                 return
+            if filters:
+                self.named_packages = True
+                return
+        elif cmd == "yarn" and rest[:1] == ["workspace"] and len(rest) > 1:
+            # `yarn workspace web test`
+            self.named_packages = True
+            return
 
         # A package script: follow it, so `pnpm run test:adapters` counts as what it runs.
         script_name: str | None = None

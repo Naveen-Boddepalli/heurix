@@ -1096,7 +1096,8 @@ def test_matrix_synthesis_versions_and_os_across_jobs():
     assert web_node["with"]["node-version"] == "${{ matrix.node-version }}"
 
     assert jobs["test-services-api"]["strategy"]["matrix"]["python-version"] == ["3.10", "3.12"]
-    api_py = next(s for s in jobs["test-services-api"]["steps"] if "actions/setup-python" in s.get("uses", ""))
+    # A uv job sets the Python version on setup-uv, which installs it.
+    api_py = next(s for s in jobs["test-services-api"]["steps"] if "astral-sh/setup-uv" in s.get("uses", ""))
     assert api_py["with"]["python-version"] == "${{ matrix.python-version }}"
 
     assert jobs["test-services-worker"]["strategy"]["matrix"]["go-version"] == ["1.20", "1.22"]
@@ -2257,6 +2258,7 @@ def test_kubernetes_hardened_security_context_and_secret_wiring():
             ContainerContext(
                 dockerfile_path="Dockerfile",
                 exposed_ports=[8000],
+                user="10001",
             )
         ],
         required_secrets=["DATABASE_PASSWORD", "API_KEY"],
@@ -2271,6 +2273,7 @@ def test_kubernetes_hardened_security_context_and_secret_wiring():
     dep_doc = yaml_parser.load(manifests["k8s/deployment.yaml"])
     pod_sec = dep_doc["spec"]["template"]["spec"]["securityContext"]
     assert pod_sec["runAsNonRoot"] is True
+    assert pod_sec["runAsUser"] == 10001
     assert pod_sec["seccompProfile"]["type"] == "RuntimeDefault"
 
     container = dep_doc["spec"]["template"]["spec"]["containers"][0]

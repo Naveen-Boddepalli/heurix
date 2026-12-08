@@ -32,7 +32,7 @@ _SHELL_WRAPPERS = frozenset({"sudo", "env", "time", "command", "nohup", "corepac
 _SHELL_KEYWORDS = frozenset({"then", "do", "else", "elif", "!"})
 # Version sources that give a range rather than one version; any workflow version in the
 # range satisfies them.
-_RANGE_VERSION_SOURCES = frozenset({"package.json (engines)", "pyproject.toml"})
+_RANGE_VERSION_SOURCES = frozenset({"package.json (engines)", "pyproject.toml", "go.mod (toolchain)"})
 _KNOWN_PM_COMMANDS = frozenset({"uv", "pnpm", "poetry", "bun", "yarn", "npm", "pip"})
 
 

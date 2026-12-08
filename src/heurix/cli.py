@@ -135,6 +135,14 @@ def _nothing_detected(context: ProjectContext) -> str | None:
     return "No language manifests, test files or Dockerfiles detected in repository."
 
 
+def _no_ci_reason(context: ProjectContext) -> str:
+    """Why `generate` writes no CI workflow although it found something (a Dockerfile, say)."""
+    if context.unsupported_markers:
+        found = ", ".join(context.unsupported_markers)
+        return f"No CI workflow: found {found}, which Heurix doesn't support yet, and no language it can build or test."
+    return "No CI workflow: no language Heurix can build or test was found."
+
+
 def _print_context_warnings(context: ProjectContext, out: Console | None = None) -> None:
     """Show problems found while scanning (bad manifests, invalid policy)."""
     for warning in context.warnings:
@@ -227,8 +235,14 @@ def _run_generate(
         include_k8s=include_k8s,
         include_dependabot=include_dependabot,
     )
+    if not any(path.startswith(".github/workflows/") for path in synthesized):
+        console.print(f"[yellow]{escape(_no_ci_reason(context))}[/yellow]")
+    if include_k8s and context.k8s_skip_reason and not any(path.startswith("k8s/") for path in synthesized):
+        console.print(
+            f"[yellow]No Kubernetes manifests: {escape(context.k8s_skip_reason)}.[/yellow] "
+            "[dim]Add a \\[kubernetes] section to .heurix.toml to generate them anyway.[/dim]"
+        )
     if not synthesized:
-        console.print("[yellow]No relevant languages or container configs detected to synthesize.[/yellow]")
         return
 
     # Validate repository boundary containment for all candidate output paths before validation or I/O

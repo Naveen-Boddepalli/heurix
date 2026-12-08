@@ -6,6 +6,8 @@ from __future__ import annotations
 
 import configparser
 import json
+import posixpath
+import re
 import sys
 from pathlib import Path
 
@@ -16,7 +18,7 @@ else:
 
 from heurix.core.context import MonorepoPackage, ProjectContext
 from heurix.core.indexer import RepoIndexer
-from heurix.core.monorepo import discover_monorepo_topology
+from heurix.core.monorepo import VENDORED_DIRS, discover_monorepo_topology
 from heurix.core.policy import (
     _LANG_KEY_ALIASES,
     apply_policy_to_context,
@@ -157,6 +159,57 @@ def _unsupported_markers(root: Path) -> list[str]:
     return found
 
 
+_K8S_KIND_RE = re.compile(
+    r"^kind:\s*['\"]?(?:Deployment|StatefulSet|DaemonSet|ReplicaSet|Pod|CronJob|Job|Service|Ingress)['\"]?\s*$",
+    re.MULTILINE,
+)
+_K8S_API_RE = re.compile(r"^apiVersion:\s*\S", re.MULTILINE)
+# Manifests under these directories are test data or documentation, not the project's deployment.
+_K8S_SAMPLE_DIRS = VENDORED_DIRS | frozenset(
+    {"test", "tests", "testdata", "__tests__", "e2e", "fixtures", "fixture", "examples", "example", "docs", "doc"}
+)
+_COMPOSE_NAMES = frozenset({"docker-compose.yml", "docker-compose.yaml", "compose.yml", "compose.yaml"})
+
+
+def find_kubernetes_manifests(indexer: RepoIndexer, limit: int = 3) -> list[str]:
+    """
+    Kubernetes manifests, Helm charts or Kustomize overlays the repository already has, leaving
+    out Heurix's own `k8s/` output, test data and examples. At most `limit` paths.
+    """
+    found: list[str] = []
+    for path in sorted(indexer.files):
+        name = posixpath.basename(path)
+        if not name.endswith((".yml", ".yaml")) or name in _COMPOSE_NAMES:
+            continue
+        parts = path.split("/")
+        if any(p.startswith(".") or p.lower() in _K8S_SAMPLE_DIRS for p in parts[:-1]):
+            continue
+        content = indexer.read_text(path) or ""
+        if "Synthesized deterministically by Heurix" in content[:200]:
+            continue
+        is_chart = name == "Chart.yaml" and _K8S_API_RE.search(content)
+        is_kustomize = name in ("kustomization.yaml", "kustomization.yml")
+        if is_chart or is_kustomize or (_K8S_KIND_RE.search(content) and _K8S_API_RE.search(content)):
+            found.append(path)
+            if len(found) >= limit:
+                break
+    return found
+
+
+def _k8s_skip_reason(indexer: RepoIndexer, context: ProjectContext) -> str | None:
+    """Why one generated Deployment wouldn't fit this repository, or None."""
+    if not context.containers:
+        return None
+    existing = find_kubernetes_manifests(indexer)
+    if existing:
+        return f"the repository already has Kubernetes manifests ({', '.join(existing)})"
+    image_dirs = sorted({posixpath.dirname(c.dockerfile_path) or "." for c in context.containers})
+    if len(image_dirs) > 1:
+        shown = ", ".join(f"{d}/" if d != "." else "the root" for d in image_dirs[:4])
+        return f"it builds {len(image_dirs)} images ({shown}), and one Deployment can run only one of them"
+    return None
+
+
 def analyze_repository(root_dir: str | Path) -> ProjectContext:
     """
     Scans and analyzes repository, producing the ProjectContext IR.
@@ -220,6 +273,12 @@ def analyze_repository(root_dir: str | Path) -> ProjectContext:
             f"Renovate handles dependency updates ({context.renovate_config}), so dependabot.yml is left out"
         )
     context.unsupported_markers = _unsupported_markers(root_path)
+    context.k8s_skip_reason = _k8s_skip_reason(indexer, context)
+    if context.k8s_skip_reason:
+        context.add_explain(
+            f"Kubernetes manifests skipped: {context.k8s_skip_reason}. Add a [kubernetes] section to "
+            ".heurix.toml to generate them anyway"
+        )
 
     # Runs after policy so [services].exclude can target either a compose name
     # (e.g. "db") or a canonical name (e.g. "postgres") before duplicates merge.

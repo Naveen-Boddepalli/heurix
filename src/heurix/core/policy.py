@@ -367,6 +367,8 @@ class KubernetesPolicy(_PolicyBase):
         return val
 
     port: Annotated[int, BeforeValidator(_reject_bool_for_int), Field(ge=1, le=65535)] | None = None
+    # UID the container runs as, when the Dockerfile's USER is a name Heurix can't map to one.
+    run_as_user: Annotated[int, BeforeValidator(_reject_bool_for_int), Field(ge=0)] | None = None
     service_type: Literal["ClusterIP", "NodePort", "LoadBalancer"] = "ClusterIP"
     resources: K8sResourcesPolicy = Field(default_factory=K8sResourcesPolicy)
     liveness_probe: K8sProbePolicy = Field(default_factory=K8sProbePolicy)

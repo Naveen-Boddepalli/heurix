@@ -313,7 +313,8 @@ class RepoIndexer:
             file_size = file_path.stat().st_size
             if file_size > self.max_file_size_bytes:
                 return None
-            content = file_path.read_text(encoding="utf-8", errors="replace")
+            # utf-8-sig drops a byte-order mark, which json.loads and tomllib reject.
+            content = file_path.read_text(encoding="utf-8-sig", errors="replace")
         except OSError:
             return None
 

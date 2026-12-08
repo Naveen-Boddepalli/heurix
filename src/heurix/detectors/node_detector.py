@@ -209,7 +209,10 @@ def _has_real_postgres_adapter(
 def _package_manager_spec_file(
     indexer: RepoIndexer, base_dir: str, pkg_data: dict[str, Any], package_manager: str
 ) -> str | None:
-    """Return the package.json (local, then repo root) whose `packageManager` pins `package_manager`."""
+    """
+    The package.json (local, then repo root) whose `packageManager` pins `package_manager`; for
+    Bun, also a `.bun-version` or a `.tool-versions` with a `bun` line.
+    """
     prefix = f"{package_manager}@"
     local_spec = pkg_data.get("packageManager")
     if isinstance(local_spec, str) and local_spec.strip().startswith(prefix):
@@ -222,6 +225,16 @@ def _package_manager_spec_file(
         root_spec = root_data.get("packageManager") if isinstance(root_data, dict) else None
         if isinstance(root_spec, str) and root_spec.strip().startswith(prefix):
             return "package.json"
+    if package_manager == "bun":
+        # oven-sh/setup-bun reads `bun-version-file` from these too.
+        for directory in dict.fromkeys((base_dir, ".")):
+            if indexer.has_file(_join(directory, ".bun-version")):
+                return _join(directory, ".bun-version")
+            tool_versions = _join(directory, ".tool-versions")
+            if indexer.has_file(tool_versions) and re.search(
+                r"^bun\s+\S", indexer.read_text(tool_versions) or "", re.MULTILINE
+            ):
+                return tool_versions
     return None
 
 
@@ -356,6 +369,44 @@ _PW_BROWSER_ORDER = (
 )
 
 
+def _strip_js_comments(text: str) -> str:
+    """
+    JavaScript/TypeScript source without `//` and `/* */` comments, keeping string literals
+    (so `'http://localhost'` survives). Playwright configs often keep the default projects
+    commented out, and those browsers aren't launched.
+    """
+    out: list[str] = []
+    i, n = 0, len(text)
+    quote: str | None = None
+    while i < n:
+        ch = text[i]
+        if quote:
+            out.append(ch)
+            if ch == "\\" and i + 1 < n:
+                out.append(text[i + 1])
+                i += 2
+                continue
+            if ch == quote:
+                quote = None
+            i += 1
+            continue
+        if ch in "'\"`":
+            quote = ch
+            out.append(ch)
+            i += 1
+        elif text.startswith("//", i):
+            end = text.find("\n", i)
+            i = n if end == -1 else end
+        elif text.startswith("/*", i):
+            end = text.find("*/", i + 2)
+            i = n if end == -1 else end + 2
+            out.append(" ")
+        else:
+            out.append(ch)
+            i += 1
+    return "".join(out)
+
+
 def _device_browser(device: str) -> str:
     """Playwright device descriptor name -> the browser it runs on."""
     lowered = device.lower()
@@ -389,7 +440,7 @@ def _detect_playwright_browsers(
     for path in sources:
         if not indexer.has_file(path):
             continue
-        text = indexer.read_text(path) or ""
+        text = _strip_js_comments(indexer.read_text(path) or "")
         named.update(_PW_BROWSER_NAME_RE.findall(text))
         named.update(_device_browser(d) for d in _PW_DEVICE_RE.findall(text))
         launched.update(_PW_LAUNCH_RE.findall(text))

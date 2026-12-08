@@ -438,6 +438,16 @@ def _retired_generated_step_reason(step: Any) -> str | None:
                 "golangci-lint v1.57 can't lint current Go modules; add a golangci-lint v2 config to get a lint "
                 "step back"
             )
+    if (
+        isinstance(name, str)
+        and re.fullmatch(r"set up python(?: \S+)?", name)
+        and _normalize_step_uses(step) == "actions/setup-python"
+        and set(step) <= {"name", "uses", "with"}
+        and (not isinstance(with_cfg, (dict, CommentedMap)) or not set(with_cfg) - {"python-version"})
+    ):
+        # Kept only when the regenerated job has no setup-python step: a uv job, where
+        # setup-uv's python-version now installs Python.
+        return "setup-uv installs the Python version now"
     run = step.get("run")
     if not isinstance(run, str) or set(step) - {"name", "run", "env", "working-directory"}:
         return None
@@ -666,9 +676,40 @@ class SmartMerger:
         if "jobs" in new_doc and "jobs" in existing_doc:
             merged_doc = self._merge_github_workflow(existing_doc, new_doc, existing_content)
         else:
+            if _is_heurix_workflow(existing_content):
+                self._retire_run_as_non_root(existing_doc, new_doc)
             merged_doc = deep_merge_nodes(existing_doc, new_doc)
 
         return self._dump(merged_doc, existing_content)
+
+    def _retire_run_as_non_root(self, existing_doc: Any, new_doc: Any) -> None:
+        """
+        Drop the `runAsNonRoot: true` Heurix 0.6.0 put on every Deployment when the regenerated
+        one leaves it out because the image runs as root (or as a user name with no known UID).
+        The kubelet refuses to start such a pod, so keeping it would keep the Deployment broken.
+        """
+
+        def pod_security(doc: Any) -> Any:
+            if not isinstance(doc, (dict, CommentedMap)) or doc.get("kind") != "Deployment":
+                return None
+            node: Any = doc
+            for key in ("spec", "template", "spec", "securityContext"):
+                node = node.get(key) if isinstance(node, (dict, CommentedMap)) else None
+            return node if isinstance(node, (dict, CommentedMap)) else None
+
+        existing_sec = pod_security(existing_doc)
+        new_sec = pod_security(new_doc)
+        if existing_sec is None or new_sec is None or "runAsNonRoot" in new_sec:
+            return
+        if existing_sec.get("runAsNonRoot") is not True or "runAsUser" in existing_sec:
+            return
+        if self._key_has_inline_preserve(existing_sec, "runAsNonRoot"):
+            return
+        del existing_sec["runAsNonRoot"]
+        self.retired.append(
+            "spec.template.spec.securityContext.runAsNonRoot: removed (the image runs as root, so the "
+            "pod would never start; add a numeric USER to the Dockerfile or set [kubernetes] run_as_user)"
+        )
 
     def _dump(self, data: Any, existing_content: str, multi: bool = False) -> str:
         """Write merged YAML with the existing file's indentation and `---` start marker."""

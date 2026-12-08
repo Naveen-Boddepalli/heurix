@@ -760,6 +760,7 @@ include_k8s = __INCLUDE_K8S__  # also controls whether `hx check` verifies k8s/ 
 # namespace = "production"
 # image = "my-app:latest"
 # port = 8000
+# run_as_user = 10001  # when the Dockerfile's USER is a name, not a UID
 # service_type = "ClusterIP"  # ClusterIP | NodePort | LoadBalancer
 #
 # [kubernetes.resources.requests]

@@ -1085,18 +1085,22 @@ function detectDocker(indexer: VirtualRepoIndexer, context: ProjectContext): voi
     const exposedPorts: number[] = [];
     let baseImage = '';
     let buildTarget: string | null = null;
+    let user: string | null = null;
     const hasHealthcheck = /^\s*HEALTHCHECK/m.test(df);
 
     for (const rawLine of df.split('\n')) {
       const line = rawLine.trim();
       if (line.toUpperCase().startsWith('FROM ')) {
         const parts = line.split(/\s+/);
+        user = null; // each stage starts as its base image's user
         if (parts.length >= 2) {
           baseImage = parts[1];
           const upper = parts.map((p) => p.toUpperCase());
           const asIdx = upper.indexOf('AS');
           buildTarget = asIdx !== -1 && asIdx + 1 < parts.length ? parts[asIdx + 1] : null;
         }
+      } else if (line.toUpperCase().startsWith('USER ')) {
+        user = line.slice(5).trim() || null;
       } else if (line.toUpperCase().startsWith('EXPOSE ')) {
         const portTokens = line.replace(/^EXPOSE\s+/i, '').split(/\s+/);
         for (const p of portTokens) {
@@ -1114,6 +1118,7 @@ function detectDocker(indexer: VirtualRepoIndexer, context: ProjectContext): voi
       base_image: baseImage,
       has_healthcheck: hasHealthcheck,
       build_target: buildTarget,
+      user,
     };
     context.containers.push(container);
     context.explain_log.push(
@@ -1386,13 +1391,11 @@ function synthesizeGitHubActions(context: ProjectContext, policy: HeurixPolicy):
     if (lang.language === 'python') {
       if (lang.package_manager === 'uv') {
         lines.push(
+          // setup-uv's python-version sets UV_PYTHON and uv installs that Python itself.
           '      - name: Install uv',
           uses('astral-sh/setup-uv'),
           '        with:',
           '          enable-cache: true',
-          `      - name: Set up Python ${lang.runtime_version}`,
-          uses('actions/setup-python'),
-          '        with:',
           `          python-version: '${lang.runtime_version}'`,
           '      - name: Install dependencies',
           `        run: ${lang.install_cmd}`
@@ -1690,6 +1693,28 @@ function synthesizeKubernetes(context: ProjectContext, policy: HeurixPolicy): Re
       ? `          ${name}:\n            httpGet:\n              path: ${probePath}\n              port: ${port}\n            initialDelaySeconds: ${delay}\n            periodSeconds: 10`
       : `          ${name}:\n            tcpSocket:\n              port: ${port}\n            initialDelaySeconds: ${delay}\n            periodSeconds: 10`;
 
+  // Mirrors kubernetes._image_uid: runAsNonRoot only with a UID the kubelet can check.
+  const KNOWN_USER_UIDS: Record<string, number> = { node: 1000, nobody: 65534, nonroot: 65532, 'www-data': 33, nginx: 101 };
+  const container = context.containers.find((c) => c.exposed_ports.length) ?? context.containers[0];
+  let runAsUser: number | null = null;
+  if (container?.user) {
+    const name = container.user.split(':')[0].trim();
+    runAsUser = /^\d+$/.test(name) ? Number(name) || null : (KNOWN_USER_UIDS[name] ?? null);
+  } else if (container && /:[^/]*nonroot[^/]*$/.test(container.base_image)) {
+    runAsUser = 65532;
+  }
+  const podSecurity = [
+    '      securityContext:',
+    ...(runAsUser ? ['        runAsNonRoot: true', `        runAsUser: ${runAsUser}`] : []),
+    '        seccompProfile:',
+    '          type: RuntimeDefault',
+    ...(port < 1024
+      ? ['        sysctls:', '          - name: net.ipv4.ip_unprivileged_port_start', "            value: '0'"]
+      : []),
+  ];
+  const writable = ['/tmp', ...(/^nginx/.test((container?.base_image ?? '').toLowerCase().split('/').pop() ?? '') ? ['/var/cache/nginx', '/var/run'] : [])];
+  const volumeName = (path: string) => path.replace(/^\/+|\/+$/g, '').replace(/\//g, '-');
+
   const deployment = [
     '# Synthesized deterministically by Heurix (hx)',
     'apiVersion: apps/v1',
@@ -1708,10 +1733,7 @@ function synthesizeKubernetes(context: ProjectContext, policy: HeurixPolicy): Re
     '      labels:',
     `        app: ${appName}`,
     '    spec:',
-    '      securityContext:',
-    '        runAsNonRoot: true',
-    '        seccompProfile:',
-    '          type: RuntimeDefault',
+    ...podSecurity,
     '      containers:',
     `        - name: ${appName}`,
     `          image: ${appName}:${imageTag}`,
@@ -1733,6 +1755,10 @@ function synthesizeKubernetes(context: ProjectContext, policy: HeurixPolicy): Re
     probe('livenessProbe', 15),
     probe('readinessProbe', 5),
     ...envFromLines,
+    '          volumeMounts:',
+    ...writable.flatMap((path) => [`            - name: ${volumeName(path)}`, `              mountPath: ${path}`]),
+    '      volumes:',
+    ...writable.flatMap((path) => [`        - name: ${volumeName(path)}`, '          emptyDir: {}']),
     '',
   ].join('\n');
 

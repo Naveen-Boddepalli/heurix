@@ -16,6 +16,9 @@ Kubernetes Deployments now set `runAsNonRoot` only when the Dockerfile runs as a
 
 `hx check` no longer fails healthy repositories for how they write versions or where they test packages (see below). If your CI workflow isn't `ci.yml`, set `[ci] workflow = "tests.yaml"` instead of keeping a second `ci.yml` for Heurix. Repositories with a Renovate config no longer get `dependabot.yml`; an existing one is left alone.
 
+### Changed
+- **`jsonschema` is no longer a dependency.** Generated workflows, `dependabot.yml` and Kubernetes manifests are now checked against Heurix's schemas by a small built-in checker. This removes five packages from the install (`jsonschema`, `jsonschema-specifications`, `referencing`, `rpds-py` and `attrs`, about 3 MB), including `rpds-py`, which needs Rust to build from source. Schema errors now name where the problem is, for example `'runs-on' is a required property (at jobs.test)`.
+
 ### Fixed
 - **An `engines` range picked the oldest Node it allowed.** Hono's packages declare `>=16.9.0` and got Node `16.x`, which pnpm 12 (pinned in Hono's `.tool-versions`) won't run on; Express got `18.x` and create-t3-app `18.x` / `20.x`, all end-of-life. A range now sets up `24.x` when it allows it, otherwise the newest LTS line inside it; exact pins (`"18"`) are kept. Workspace packages now use the root `.nvmrc`, `.node-version` or `.tool-versions` ahead of their own `engines` range.
 - **Vite got 300 jobs.** Every workspace package got a job, including private fixtures under `__tests__` and `playground/`, so 226 jobs only ran `pnpm install`, in a 7,414-line workflow. Private packages in fixture and demo directories and packages with no `test`, `build` or `lint` script now get no job, and a workspace of more than 15 packages gets one root job that runs each script across the packages. Vite now gets 5 jobs.

@@ -170,7 +170,7 @@ class ProjectContext(BaseModel):
 ### Core Dependencies
 * **Language:** Python 3.10+
 * **CLI & TUI:** `typer` (CLI routing), `rich` (tables, trees, syntax-highlighted diffs, spinners), `questionary` (interactive prompts).
-* **Data Modeling & Validation:** `pydantic` (Intermediate Representation & config validation), `jsonschema` (validating generated GitHub Actions / K8s YAML against official schemas).
+* **Data Modeling & Validation:** `pydantic` (Intermediate Representation & config validation); generated GitHub Actions, Dependabot and K8s YAML is checked against small built-in structural schemas.
 * **File Traversal:** `pathspec` (fast `.gitignore`-compliant file tree walking).
 * **Config Parsers:** `tomli` / `tomli-w` (TOML), `dockerfile-parse` or custom lexer (Dockerfiles), `packaging` (version specifier parsing).
 * **YAML & Templating:** `jinja2` (structural composition) + `ruamel.yaml` (comment-preserving AST manipulation and round-trip smart merging).

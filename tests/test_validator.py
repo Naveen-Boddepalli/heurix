@@ -449,3 +449,133 @@ def test_validator_batch_strict_and_critical_errors():
     is_valid, errors = validator.validate(".github/dependabot.yml", invalid_dependabot)
     assert is_valid is True
     assert errors == []
+
+
+# ---------------------------------------------------------------------------
+# Built-in structural schema checker (replaces the jsonschema dependency)
+# ---------------------------------------------------------------------------
+
+import pytest  # noqa: E402
+
+from heurix.core.validator import (  # noqa: E402
+    DEPENDABOT_SCHEMA,
+    GITHUB_WORKFLOW_SCHEMA,
+    K8S_SCHEMA,
+    schema_errors,
+)
+
+
+def _wf(jobs: dict) -> dict:
+    return {"name": "CI", "on": "push", "jobs": jobs}
+
+
+def _job(**extra) -> dict:
+    return {"runs-on": "ubuntu-latest", "steps": [{"run": "true"}], **extra}
+
+
+def test_schema_valid_documents_have_no_errors():
+    assert schema_errors(_wf({"test": _job(needs=["lint"], **{"timeout-minutes": 10})}), GITHUB_WORKFLOW_SCHEMA) == []
+    assert schema_errors(_wf({"test": _job(needs="lint")}), GITHUB_WORKFLOW_SCHEMA) == []
+    assert (
+        schema_errors(
+            {"version": 2, "updates": [{"package-ecosystem": "pip", "directory": "/", "schedule": {}}]},
+            DEPENDABOT_SCHEMA,
+        )
+        == []
+    )
+    assert schema_errors({"apiVersion": "v1", "kind": "Service", "metadata": {"name": "x"}}, K8S_SCHEMA) == []
+
+
+def test_schema_required_property_names_missing_key():
+    assert schema_errors({"name": "CI"}, GITHUB_WORKFLOW_SCHEMA) == ["'jobs' is a required property"]
+
+
+def test_schema_min_properties_rejects_empty_jobs():
+    assert schema_errors(_wf({}), GITHUB_WORKFLOW_SCHEMA) == ["{} should be non-empty (at jobs)"]
+
+
+def test_schema_additional_properties_checks_each_job_with_path():
+    errors = schema_errors(_wf({"test": {"steps": []}}), GITHUB_WORKFLOW_SCHEMA)
+    assert errors == ["'runs-on' is a required property (at jobs.test)"]
+
+
+def test_schema_type_lists_and_single_types():
+    assert schema_errors(_wf({"test": _job(**{"runs-on": 5})}), GITHUB_WORKFLOW_SCHEMA) == [
+        "5 is not of type 'string' (at jobs.test.runs-on)"
+    ]
+    assert schema_errors({**_wf({"test": _job()}), "on": 1}, GITHUB_WORKFLOW_SCHEMA) == [
+        "1 is not of type 'object', 'string', 'array' (at on)"
+    ]
+    assert schema_errors(["not", "a", "mapping"], GITHUB_WORKFLOW_SCHEMA)[0].endswith("is not of type 'object'")
+
+
+def test_schema_integer_rejects_bool_and_accepts_whole_floats():
+    base = {"updates": [{"package-ecosystem": "pip", "directory": "/", "schedule": {}}]}
+    assert schema_errors({**base, "version": True}, DEPENDABOT_SCHEMA) == ["True is not of type 'integer' (at version)"]
+    assert schema_errors({**base, "version": 2.0}, DEPENDABOT_SCHEMA) == []
+    assert schema_errors({**base, "version": "2"}, DEPENDABOT_SCHEMA) == ["'2' is not of type 'integer' (at version)"]
+
+
+def test_schema_one_of_rejects_values_matching_no_branch():
+    errors = schema_errors(_wf({"test": _job(needs=3)}), GITHUB_WORKFLOW_SCHEMA)
+    assert errors == ["3 is not valid under any of the given schemas (at jobs.test.needs)"]
+    errors = schema_errors(_wf({"test": _job(needs=["a", 3])}), GITHUB_WORKFLOW_SCHEMA)
+    assert errors == ["['a', 3] is not valid under any of the given schemas (at jobs.test.needs)"]
+
+
+def test_schema_one_of_rejects_values_matching_several_branches():
+    schema = {"oneOf": [{"type": "string"}, {"type": ["string", "integer"]}]}
+    assert schema_errors("x", schema) == ["'x' is valid under more than one of the given schemas"]
+
+
+def test_schema_items_checks_each_element_with_index():
+    errors = schema_errors(_wf({"test": _job(steps=[{"run": "a"}, "bad"])}), GITHUB_WORKFLOW_SCHEMA)
+    assert errors == ["'bad' is not of type 'object' (at jobs.test.steps.1)"]
+    errors = schema_errors({"version": 2, "updates": [{"directory": "/", "schedule": {}}]}, DEPENDABOT_SCHEMA)
+    assert errors == ["'package-ecosystem' is a required property (at updates.0)"]
+
+
+def test_schema_long_values_are_truncated_in_messages():
+    (error,) = schema_errors({"jobs": "x" * 500}, GITHUB_WORKFLOW_SCHEMA)
+    assert len(error) < 120
+    assert "..." in error
+
+
+def test_schema_unknown_keywords_and_types_raise():
+    with pytest.raises(ValueError, match="pattern"):
+        schema_errors("x", {"type": "string", "pattern": "^x$"})
+    with pytest.raises(ValueError, match="Unsupported schema type"):
+        schema_errors("x", {"type": "date"})
+
+
+def test_validator_reports_first_violation_with_label_and_location():
+    validator = PreflightValidator()
+    content = "jobs:\n  test:\n    steps: []\n"
+    is_valid, errors = validator.validate(".github/workflows/ci.yml", content)
+    assert not is_valid
+    assert errors == ["GitHub Workflow Schema Error: 'runs-on' is a required property (at jobs.test)"]
+
+
+def test_validation_works_without_jsonschema_installed(monkeypatch):
+    import sys
+
+    monkeypatch.setitem(sys.modules, "jsonschema", None)  # any import now raises ImportError
+    is_valid, errors = PreflightValidator().validate(".github/workflows/ci.yml", "name: CI\n")
+    assert not is_valid
+    assert errors == ["GitHub Workflow Schema Error: 'jobs' is a required property"]
+
+
+def test_jsonschema_is_not_a_declared_dependency():
+    import sys
+    from pathlib import Path
+
+    if sys.version_info >= (3, 11):
+        import tomllib
+    else:
+        import tomli as tomllib
+
+    pyproject = tomllib.loads((Path(__file__).resolve().parents[1] / "pyproject.toml").read_text())
+    names = [
+        dep.split(">")[0].split("=")[0].split(";")[0].strip().lower() for dep in pyproject["project"]["dependencies"]
+    ]
+    assert "jsonschema" not in names

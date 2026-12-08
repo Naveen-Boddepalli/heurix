@@ -123,6 +123,7 @@ class GoDetector(BaseDetector):
         scope_label = f" in {base_dir}" if base_dir != "." else ""
         go_version = default_version
         version_source = default_source
+        version_range: str | None = None
 
         go_mod_path = _join(base_dir, "go.mod")
         go_mod_content = ""
@@ -132,6 +133,13 @@ class GoDetector(BaseDetector):
             if match:
                 go_version = match.group(1)
                 version_source = "go.mod"
+            # `toolchain go1.27.4` names the Go release the module is built with; the `go` line
+            # is only the minimum, so any release from it on satisfies the module.
+            toolchain = re.search(r"^toolchain\s+go([0-9]+\.[0-9]+(?:\.[0-9]+)?)\s*$", go_mod_content, re.MULTILINE)
+            if toolchain:
+                version_range = f">={go_version}" if match else None
+                go_version = toolchain.group(1)
+                version_source = "go.mod (toolchain)"
 
         context.add_explain(f"Detected Go version{scope_label}: {go_version} (via {version_source})")
 
@@ -154,6 +162,7 @@ class GoDetector(BaseDetector):
             language="go",
             runtime_version=go_version,
             version_source=version_source,
+            version_range=version_range,
             package_manager="gomod",
             install_cmd="go mod download",
             build_cmd="go build -v ./...",
@@ -178,6 +187,7 @@ class GoDetector(BaseDetector):
                     package_manager="gomod",
                     runtime_version=go_version,
                     version_source=version_source,
+                    version_range=version_range,
                     install_cmd="go mod download",
                     build_cmd="go build -v ./...",
                     test_cmd="go test -v -race -cover ./...",

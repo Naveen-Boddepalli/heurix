@@ -582,23 +582,15 @@ def _build_runtime_setup_steps(
             uv_with: dict[str, Any] = {"enable-cache": True}
             if unit.working_dir != ".":
                 uv_with["working-directory"] = unit.working_dir
-            if ver_matrix and effective_version:
+            # setup-uv's python-version sets UV_PYTHON, and uv installs that Python itself, so a
+            # separate actions/setup-python step would only set the same version twice.
+            if effective_version:
                 uv_with["python-version"] = effective_version
             steps.append(
                 _action(
                     "Install uv",
                     "astral-sh/setup-uv",
                     uv_with,
-                )
-            )
-            py_with: dict[str, Any] = {}
-            if effective_version:
-                py_with["python-version"] = effective_version
-            steps.append(
-                _action(
-                    py_label,
-                    "actions/setup-python",
-                    py_with or None,
                 )
             )
             if install_cmd:
@@ -731,7 +723,9 @@ def _build_runtime_setup_steps(
                 _action(
                     "Set up Bun",
                     "oven-sh/setup-bun",
-                    {"bun-version": "latest"},
+                    {"bun-version-file": unit.package_manager_spec_file}
+                    if unit.package_manager_spec_file
+                    else {"bun-version": "latest"},
                 )
             )
             if install_cmd:
@@ -1298,17 +1292,17 @@ class GitHubActionsSynthesizer(BaseSynthesizer):
 
         jobs_vm: dict[str, dict[str, Any]] = {}
         test_job_ids: list[str] = []
-        if not units:
+        if not units and not context.containers:
+            # `hx generate --allow-empty` on a repository with nothing detected: a scaffold to fill in.
             pre_steps, post_steps = _job_steps_for("test")
-            runner_override = _resolve_job_runner_override(policy, "test")
             jobs_vm["test"] = {
                 "name": None,
                 "needs": None,
                 "if": None,
-                "runs-on": runner_override or fallback_runner,
+                "runs-on": _resolve_job_runner_override(policy, "test") or fallback_runner,
                 "defaults": None,
                 "strategy": None,
-                "services": _build_services_map_vm(effective_services) if effective_services else None,
+                "services": None,
                 "steps": [
                     _build_action_step_vm("Checkout repository", "actions/checkout", action_shas),
                     *copy.deepcopy(pre_steps),
@@ -1316,7 +1310,7 @@ class GitHubActionsSynthesizer(BaseSynthesizer):
                 ],
             }
             test_job_ids.append("test")
-        else:
+        elif units:
             single_root_compat = (
                 len(units) == 1
                 and units[0].working_dir == "."
@@ -1396,10 +1390,15 @@ class GitHubActionsSynthesizer(BaseSynthesizer):
                     )
                     test_job_ids.append(e2e_job_id)
 
-        deploy_needs: Any = test_job_ids[0] if test_job_ids == ["test"] else list(test_job_ids)
+        deploy_needs: Any = (test_job_ids[0] if test_job_ids == ["test"] else list(test_job_ids)) or None
         deploy_if = f"github.ref == 'refs/heads/{default_branch}' && github.event_name == 'push'"
         if policy.ci.include_deploy:
             jobs_vm.update(_build_deploy_jobs_vm(context, deploy_needs, deploy_if, action_shas, policy, units))
+
+        if not jobs_vm:
+            # Nothing to build or test (a Dockerfile-only repository, or one whose code is in a
+            # language Heurix doesn't support): a job that only checks out the code would always pass.
+            return {}
 
         for job_vm in jobs_vm.values():
             job_vm.setdefault("timeout-minutes", policy.ci.timeout_minutes)

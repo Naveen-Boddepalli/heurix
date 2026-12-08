@@ -54,7 +54,8 @@ DATASETTE_LIKE = {
 
 
 def test_root_dockerfile_comes_first_whatever_the_hash_seed(tmp_path: Path):
-    repo = _write(tmp_path / "repo", DATASETTE_LIKE)
+    # demos/ images aren't the app's, so use a second app image for the ordering check.
+    repo = _write(tmp_path / "repo", {**DATASETTE_LIKE, "proxy/Dockerfile": "FROM httpd\nEXPOSE 80\n"})
     script = (
         "import sys; from heurix.detectors import analyze_repository; "
         "print([c.exposed_ports for c in analyze_repository(sys.argv[1]).containers])"

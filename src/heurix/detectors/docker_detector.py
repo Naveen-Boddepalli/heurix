@@ -12,6 +12,7 @@ from ruamel.yaml import YAML
 
 from heurix.core.context import ContainerContext, ProjectContext, ServiceRequirement
 from heurix.core.indexer import RepoIndexer
+from heurix.core.monorepo import VENDORED_DIRS
 from heurix.detectors.base import BaseDetector
 from heurix.detectors.service_reconciler import is_backing_service_image, resolve_compose_value
 
@@ -101,7 +102,13 @@ class DockerDetector(BaseDetector):
         ]
         # Root Dockerfiles first, then by depth and path: the first container with a port is the
         # app's (Kubernetes uses it), and a set's order changes from run to run.
-        for df_name in sorted(set(dockerfiles), key=lambda path: (path.count("/"), path)):
+        skipped = sorted({f for f in dockerfiles if not is_app_dockerfile(f)})
+        if skipped:
+            context.add_explain(
+                f"Skipped {len(skipped)} Dockerfile(s) for dev containers, tests or vendored code: {', '.join(skipped[:3])}"
+            )
+        app_dockerfiles = {f for f in dockerfiles if is_app_dockerfile(f)}
+        for df_name in sorted(app_dockerfiles, key=lambda path: (path.count("/"), path)):
             content = indexer.read_text(df_name)
             if not content:
                 continue
@@ -109,6 +116,7 @@ class DockerDetector(BaseDetector):
             exposed_ports: list[int] = []
             base_image = ""
             build_target = None
+            user: str | None = None
             has_healthcheck = bool(re.search(r"^\s*HEALTHCHECK", content, re.MULTILINE))
 
             # Inside Dockerfile loop: capture final stage image and build target
@@ -116,6 +124,7 @@ class DockerDetector(BaseDetector):
                 line_clean = line.strip()
                 if line_clean.upper().startswith("FROM "):
                     parts = line_clean.split()
+                    user = None  # each stage starts as its base image's user
                     if len(parts) >= 2:
                         base_image = parts[1]
                         upper_parts = [p.upper() for p in parts]
@@ -125,6 +134,8 @@ class DockerDetector(BaseDetector):
                                 build_target = parts[as_idx + 1]
                         else:
                             build_target = None
+                elif line_clean.upper().startswith("USER "):
+                    user = line_clean[5:].strip() or None
                 elif line_clean.upper().startswith("EXPOSE "):
                     parts = line_clean.replace("EXPOSE", "").strip().split()
                     for p in parts:
@@ -139,10 +150,11 @@ class DockerDetector(BaseDetector):
                     base_image=base_image,
                     has_healthcheck=has_healthcheck,
                     build_target=build_target,
+                    user=user,
                 )
             )
             context.add_explain(
-                f"Parsed Dockerfile '{df_name}': base={base_image}, exposed={exposed_ports}, healthcheck={has_healthcheck}, build_target={build_target}"
+                f"Parsed Dockerfile '{df_name}': base={base_image}, exposed={exposed_ports}, healthcheck={has_healthcheck}, build_target={build_target}, user={user or 'root'}"
             )
 
         # 2. Inspect docker-compose.yml / compose.yml
@@ -248,6 +260,41 @@ class DockerDetector(BaseDetector):
             f"Detected Service from {cf}: '{svc_name}' (image: {image}, ports: {parsed_ports})"
             + (f", used by the code in {users}" if users else "")
         )
+
+
+# Directories whose Dockerfiles build test fixtures or tooling, not the application.
+_NON_APP_DOCKERFILE_DIRS = VENDORED_DIRS | frozenset(
+    {
+        "test",
+        "tests",
+        "testing",
+        "testdata",
+        "__tests__",
+        "e2e",
+        "fixtures",
+        "fixture",
+        "examples",
+        "example",
+        "demos",
+        "demo",
+        "samples",
+        "sample",
+    }
+)
+
+
+def is_app_dockerfile(path: str) -> bool:
+    """
+    False for Dockerfiles that don't build the application: a dev container or CI image
+    (`.devcontainer/Dockerfile`, any hidden directory), test, example and demo images
+    (`tests/Dockerfile`, `Dockerfile.test`, `demos/proxy/Dockerfile`), and vendored code
+    (`vendor/`, `deps/`).
+    """
+    parts = path.split("/")
+    if any(part.startswith(".") or part.lower() in _NON_APP_DOCKERFILE_DIRS for part in parts[:-1]):
+        return False
+    name = parts[-1].lower()
+    return not any(tag in re.split(r"[._-]", name) for tag in ("test", "tests", "e2e", "ci", "devcontainer"))
 
 
 def _clean_dir(path: str) -> str:

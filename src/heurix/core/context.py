@@ -59,6 +59,8 @@ class ContainerContext(BaseModel):
     base_image: str = ""
     has_healthcheck: bool = False
     build_target: str | None = None
+    # The final stage's `USER` ("1000", "1000:1000", "node"), or None when it never sets one (root).
+    user: str | None = None
 
 
 class DeploymentTarget(BaseModel):
@@ -126,6 +128,9 @@ class ProjectContext(BaseModel):
     renovate_config: str | None = None
     # Manifests of ecosystems Heurix doesn't support yet, as "deno.json (Deno)".
     unsupported_markers: list[str] = Field(default_factory=list)
+    # Why Kubernetes manifests aren't generated without an explicit [kubernetes] policy: the
+    # repository has its own, or several app images that one Deployment can't describe.
+    k8s_skip_reason: str | None = None
 
     def sync_required_secrets(self) -> None:
         """Synchronize test_secrets and deployment_secrets into required_secrets without duplicates."""

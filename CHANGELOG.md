@@ -18,6 +18,7 @@ Kubernetes Deployments now set `runAsNonRoot` only when the Dockerfile runs as a
 
 ### Changed
 - **`jsonschema` is no longer a dependency.** Generated workflows, `dependabot.yml` and Kubernetes manifests are now checked against Heurix's schemas by a small built-in checker. This removes five packages from the install (`jsonschema`, `jsonschema-specifications`, `referencing`, `rpds-py` and `attrs`, about 3 MB), including `rpds-py`, which needs Rust to build from source. Schema errors now name where the problem is, for example `'runs-on' is a required property (at jobs.test)`.
+- **Arrow-key prompt menus are now an optional extra.** `questionary` and what it pulls in (`prompt_toolkit`, `wcwidth`, about 10 MB) are no longer installed by default. Without them, prompts read a line of input: type the letter or number shown, or press Enter for the default. Multi-select prompts take numbers like `1,3`, `all` or `none`. Install `heurix[interactive]` to keep the arrow-key menus. `--yes` and non-terminal runs never prompt, as before.
 
 ### Fixed
 - **An `engines` range picked the oldest Node it allowed.** Hono's packages declare `>=16.9.0` and got Node `16.x`, which pnpm 12 (pinned in Hono's `.tool-versions`) won't run on; Express got `18.x` and create-t3-app `18.x` / `20.x`, all end-of-life. A range now sets up `24.x` when it allows it, otherwise the newest LTS line inside it; exact pins (`"18"`) are kept. Workspace packages now use the root `.nvmrc`, `.node-version` or `.tool-versions` ahead of their own `engines` range.

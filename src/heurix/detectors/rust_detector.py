@@ -21,6 +21,16 @@ def _join(base_dir: str, fname: str) -> str:
     return fname if base_dir == "." else f"{base_dir}/{fname}"
 
 
+def _cargo_framework(cargo_content: str) -> str | None:
+    if "actix-web" in cargo_content:
+        return "Actix-Web"
+    if "axum" in cargo_content:
+        return "Axum"
+    if "rocket" in cargo_content:
+        return "Rocket"
+    return None
+
+
 class RustDetector(BaseDetector):
     @property
     def name(self) -> str:
@@ -76,15 +86,9 @@ class RustDetector(BaseDetector):
 
         context.add_explain(f"Detected Rust toolchain{scope_label}: {rust_version} (via {version_source})")
 
-        framework: str | None = None
         cargo_path = _join(base_dir, "Cargo.toml")
         cargo_content = indexer.read_text(cargo_path) or ""
-        if "actix-web" in cargo_content:
-            framework = "Actix-Web"
-        elif "axum" in cargo_content:
-            framework = "Axum"
-        elif "rocket" in cargo_content:
-            framework = "Rocket"
+        framework = _cargo_framework(cargo_content)
 
         if framework:
             context.add_explain(f"Detected Framework{scope_label}: {framework}")
@@ -135,6 +139,65 @@ class RustDetector(BaseDetector):
 
         return lang_ctx
 
+    def _analyze_cargo_workspace(
+        self,
+        indexer: RepoIndexer,
+        context: ProjectContext,
+        member_dirs: list[str],
+        root_lockfile: str | None,
+    ) -> None:
+        """
+        One unit for the whole Cargo workspace, run from the root.
+
+        Cargo builds every member against one lockfile and one target/ directory,
+        so a job per crate compiles the shared dependencies again in each job.
+        `--workspace` tests and lints every member (and a root package) in one
+        pass; `cargo test` already compiles the code, so there is no separate
+        release build.
+        """
+        _, _, has_package = parse_cargo_workspace(indexer.read_text("Cargo.toml") or "")
+        root_ctx = self._analyze_rust_dir(
+            indexer,
+            context,
+            ".",
+            add_language_ctx=False,
+            add_monorepo_pkg=False,
+            root_lockfile=root_lockfile,
+        )
+        framework = root_ctx.framework
+        for member in member_dirs:
+            pkg_count = len(context.monorepo_packages)
+            member_ctx = self._analyze_rust_dir(
+                indexer,
+                context,
+                member,
+                default_version=root_ctx.runtime_version,
+                default_source=root_ctx.version_source,
+                add_language_ctx=False,
+                add_monorepo_pkg=True,
+                root_lockfile=root_lockfile,
+            )
+            for pkg in context.monorepo_packages[pkg_count:]:
+                pkg.in_root_job = True
+            framework = framework or member_ctx.framework
+        context.add_explain(
+            f"Cargo workspace with {len(member_dirs)} member crate(s): one job runs "
+            "`cargo test --workspace` and `cargo clippy --workspace` from the root"
+        )
+        context.languages.append(
+            root_ctx.model_copy(
+                update={
+                    "build_cmd": None,
+                    "test_cmd": "cargo test --workspace --verbose",
+                    "lint_cmd": "cargo clippy --workspace --all-targets -- -D warnings",
+                    "framework": framework,
+                    # A virtual manifest has no code of its own, so `hx check` checks the members.
+                    "is_workspace_root": not has_package,
+                    "runs_workspace": True,
+                }
+            )
+        )
+
     def analyze(self, indexer: RepoIndexer, context: ProjectContext) -> None:
         context.add_explain("Analyzing Rust ecosystem...")
 
@@ -147,7 +210,7 @@ class RustDetector(BaseDetector):
 
         if indexer.has_file("Cargo.toml"):
             cargo_raw = indexer.read_text("Cargo.toml") or ""
-            members, exclude, has_package = parse_cargo_workspace(cargo_raw)
+            members, exclude, _ = parse_cargo_workspace(cargo_raw)
             is_cargo_ws = "cargo" in topo.workspace_kinds or bool(members or exclude)
             if is_cargo_ws:
                 context.is_monorepo = True
@@ -155,36 +218,17 @@ class RustDetector(BaseDetector):
                 context.add_explain("Detected Rust Cargo Workspace in Cargo.toml")
 
             if is_cargo_ws and rust_sub_dirs:
-                if not has_package:
-                    root_ctx = self._analyze_rust_dir(
-                        indexer,
-                        context,
-                        ".",
-                        add_language_ctx=True,
-                        add_monorepo_pkg=False,
-                        is_workspace_root=True,
-                        root_lockfile=root_lockfile,
-                    )
-                else:
-                    root_ctx = self._analyze_rust_dir(
-                        indexer,
-                        context,
-                        ".",
-                        add_language_ctx=True,
-                        add_monorepo_pkg=True,
-                        is_workspace_root=False,
-                        root_lockfile=root_lockfile,
-                    )
-            else:
-                root_ctx = self._analyze_rust_dir(
-                    indexer,
-                    context,
-                    ".",
-                    add_language_ctx=True,
-                    add_monorepo_pkg=False,
-                    is_workspace_root=False,
-                    root_lockfile=root_lockfile,
-                )
+                self._analyze_cargo_workspace(indexer, context, rust_sub_dirs, root_lockfile)
+                return
+            root_ctx = self._analyze_rust_dir(
+                indexer,
+                context,
+                ".",
+                add_language_ctx=True,
+                add_monorepo_pkg=False,
+                is_workspace_root=False,
+                root_lockfile=root_lockfile,
+            )
 
             for sub_dir in rust_sub_dirs:
                 self._analyze_rust_dir(

@@ -386,10 +386,11 @@ def _reconcile_action_ref(existing_uses: Any, new_uses: Any, keep_existing: bool
 _RETIRED_GOLANGCI_STEP = ("run golangci-lint", "golangci/golangci-lint-action", "v1.57")
 
 
-# Python steps Heurix 0.6.0 and earlier generated even when they had nothing to run: a test step
+# Steps Heurix 0.6.0 and earlier generated even when they had nothing to run: a Python test step
 # with no tests to collect (pytest and, since Python 3.12, unittest exit with status 5), a linter
-# the job never installed, an E2E step with no E2E tests. When the regenerated job has no such
-# step, an unedited old one is dropped: (step name, `run` pattern, reason).
+# the job never installed, an E2E step with no E2E tests, and the release build in a Cargo
+# workspace's job. When the regenerated job has no such step, an unedited old one is dropped:
+# (step name, `run` pattern, reason).
 _PY_PREFIX = r"(?:(?:uv run(?: --with pytest)?|poetry run|pipenv run) )?"
 _RETIRED_RUN_STEPS: tuple[tuple[str, re.Pattern[str], str], ...] = (
     (
@@ -406,6 +407,11 @@ _RETIRED_RUN_STEPS: tuple[tuple[str, re.Pattern[str], str], ...] = (
         "run e2e tests (playwright)",
         re.compile(rf"^{_PY_PREFIX}python -m pytest (?:tests/e2e|e2e|-k e2e)$"),
         "no Python end-to-end tests for it to collect",
+    ),
+    (
+        "build (rust)",
+        re.compile(r"^cargo build --release$"),
+        "a Cargo workspace's job runs `cargo test --workspace`, which already compiles the code",
     ),
     (
         "install playwright browsers",

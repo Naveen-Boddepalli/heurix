@@ -31,6 +31,25 @@ def _normalize_dir(path: str) -> str:
     return f"/{cleaned}"
 
 
+def _package_update_dir(path: str, lockfile: str | None, *, in_root_job: bool = False) -> str:
+    """
+    Directory Dependabot should watch for a workspace package.
+
+    A package that shares a lockfile in a parent directory (a pnpm, npm, Cargo or
+    uv workspace) is updated from the lockfile's directory, where Dependabot
+    updates the whole workspace at once; one entry per member would open the
+    same pull request for each.
+    """
+    if in_root_job:
+        return "/"
+    directory = _normalize_dir(path)
+    if lockfile:
+        lock_dir = _normalize_dir(posixpath.dirname(lockfile.replace("\\", "/")))
+        if lock_dir != directory and (lock_dir == "/" or directory.startswith(f"{lock_dir}/")):
+            return lock_dir
+    return directory
+
+
 class MaintenanceSynthesizer(BaseSynthesizer):
     @property
     def name(self) -> str:
@@ -61,7 +80,7 @@ class MaintenanceSynthesizer(BaseSynthesizer):
             eco = ECOSYSTEM_MAP.get(lang_key)
             if not eco:
                 continue
-            directory = _normalize_dir(pkg.path)
+            directory = _package_update_dir(pkg.path, pkg.cache_dependency_path, in_root_job=pkg.in_root_job)
             if directory != "/":
                 subpkg_langs.add(lang_key)
             pair = (eco, directory)

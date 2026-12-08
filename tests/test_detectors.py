@@ -962,11 +962,15 @@ def test_rust_workspace_members_and_exclude(tmp_path: Path):
     assert pkg_by_path["crates/core"].runtime_version == "1.79.0"
     assert pkg_by_path["crates/core"].cache_dependency_path == "Cargo.lock"
     assert pkg_by_path["crates/core"].install_cmd == "cargo fetch"
-    assert pkg_by_path["crates/core"].build_cmd == "cargo build --release"
-    assert pkg_by_path["crates/core"].test_cmd == "cargo test --verbose"
-    assert pkg_by_path["crates/core"].lint_cmd == "cargo clippy -- -D warnings"
     assert pkg_by_path["crates/cli"].framework == "Axum"
     assert pkg_by_path["crates/cli"].runtime_version == "1.80.0"
+    # The members are tested by one workspace-wide job at the root.
+    assert all(p.in_root_job for p in v_ctx.monorepo_packages)
+    assert root_rust.runs_workspace is True
+    assert root_rust.build_cmd is None
+    assert root_rust.test_cmd == "cargo test --workspace --verbose"
+    assert root_rust.lint_cmd == "cargo clippy --workspace --all-targets -- -D warnings"
+    assert root_rust.cache_dependency_path == "Cargo.lock"
 
     # 2. Root crate + workspace ([package] + [workspace]) -> active root crate has is_workspace_root=False
     hybrid = tmp_path / "hybrid_rust"
@@ -984,7 +988,8 @@ def test_rust_workspace_members_and_exclude(tmp_path: Path):
     detector.analyze(RepoIndexer(hybrid), h_ctx)
     assert h_ctx.is_monorepo is True
     assert h_ctx.get_language("rust").is_workspace_root is False
-    assert sorted(p.path for p in h_ctx.monorepo_packages) == [".", "crates/sub"]
+    assert h_ctx.get_language("rust").runs_workspace is True
+    assert [(p.path, p.in_root_job) for p in h_ctx.monorepo_packages] == [("crates/sub", True)]
 
     # 3. Polyglot Rust sub-package without root Cargo.toml
     sub_only = tmp_path / "sub_rust"

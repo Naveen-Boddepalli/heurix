@@ -103,6 +103,8 @@ pip install heurix
 pipx install heurix
 ```
 
+Prompts use plain line input by default. For arrow-key menus, install the optional extra: `pipx install "heurix[interactive]"`.
+
 ### 2. Standalone One-Line Installer
 ```bash
 curl -fsSL https://raw.githubusercontent.com/Naveen-Boddepalli/heurix/main/install.sh | bash

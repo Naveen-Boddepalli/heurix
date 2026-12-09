@@ -12,6 +12,8 @@ pipx install heurix
 pip install heurix
 ```
 
+Interactive prompts read plain line input by default. For arrow-key menus, add the optional extra: `pipx install "heurix[interactive]"`.
+
 Or install via the standalone shell script:
 
 ```bash

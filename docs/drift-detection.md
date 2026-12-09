@@ -62,7 +62,7 @@ The action installs the Heurix version at the ref you pin, unless you set `versi
 | `format` | `text` | `text`, `json` or `sarif`. |
 | `output-file` | (log) | Write the report to this file instead of the job log. |
 | `fail-on-findings` | `true` | Set to `false` to let later steps run (for example a SARIF upload) and read the `exit-code` output instead. Invalid input still fails the step. |
-| `version` | (action ref) | Install this Heurix version from PyPI instead, e.g. `0.6.0`. |
+| `version` | (action ref) | Install this Heurix version from PyPI instead, e.g. `0.7.0`. |
 
 The `exit-code` output is `0` with no findings, `1` with findings, and `2` for invalid input.
 
@@ -91,7 +91,7 @@ Workflows Heurix generates have no findings except `unpinned-uses` for third-par
 ```json
 {
   "tool": "heurix",
-  "version": "0.6.0",
+  "version": "0.7.0",
   "summary": { "total": 1, "errors": 0, "warnings": 1 },
   "findings": [
     {

@@ -7,10 +7,10 @@ from __future__ import annotations
 
 from typing import Any
 
-from pydantic import BaseModel, Field, model_validator
+from heurix.core.model import Field, Model, model_validator
 
 
-class ServiceRequirement(BaseModel):
+class ServiceRequirement(Model):
     name: str  # e.g. "postgres", "redis", "mongodb"
     image: str  # e.g. "postgres:16-alpine"
     ports: list[int] = Field(default_factory=list)  # e.g. [5432]
@@ -23,7 +23,7 @@ class ServiceRequirement(BaseModel):
     consumer_dirs: list[list[str]] = Field(default_factory=list)
 
 
-class LanguageContext(BaseModel):
+class LanguageContext(Model):
     language: str  # "python", "node", "rust", "go", "cpp"
     runtime_version: str  # "3.12", "20.x", "1.78"
     version_source: str  # ".python-version", "pyproject.toml", ".nvmrc"
@@ -53,7 +53,7 @@ class LanguageContext(BaseModel):
     runs_workspace: bool = False
 
 
-class ContainerContext(BaseModel):
+class ContainerContext(Model):
     dockerfile_path: str
     exposed_ports: list[int] = Field(default_factory=list)
     base_image: str = ""
@@ -63,7 +63,7 @@ class ContainerContext(BaseModel):
     user: str | None = None
 
 
-class DeploymentTarget(BaseModel):
+class DeploymentTarget(Model):
     platform: str  # "vercel", "firebase", etc.
     config_file: str  # "vercel.json", "firebase.json", etc.
     project_id: str | None = None
@@ -73,7 +73,7 @@ class DeploymentTarget(BaseModel):
     required_secrets: list[str] = Field(default_factory=list)
 
 
-class MonorepoPackage(BaseModel):
+class MonorepoPackage(Model):
     name: str
     path: str
     language: str
@@ -98,7 +98,7 @@ class MonorepoPackage(BaseModel):
     in_root_job: bool = False
 
 
-class ProjectContext(BaseModel):
+class ProjectContext(Model):
     repo_name: str
     repo_root: str
     is_monorepo: bool = False

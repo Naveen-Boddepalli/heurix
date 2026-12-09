@@ -11,8 +11,8 @@ from __future__ import annotations
 from pathlib import Path
 
 from ruamel.yaml import YAML
-from typer.testing import CliRunner
 
+from cli_runner import CliRunner
 from heurix.cli import app
 from heurix.core.merger import SmartMerger
 

@@ -12,8 +12,8 @@ from typing import Any
 
 import pytest
 from ruamel.yaml import YAML
-from typer.testing import CliRunner
 
+from cli_runner import CliRunner
 from heurix.cli import app
 from heurix.detectors import analyze_repository
 from heurix.synthesizers.github_actions import GitHubActionsSynthesizer

@@ -15,8 +15,8 @@ from typing import Any
 
 import pytest
 from ruamel.yaml import YAML
-from typer.testing import CliRunner
 
+from cli_runner import CliRunner
 from heurix.cli import app
 from heurix.core.drift import WorkspaceCoverage
 from heurix.detectors.node_detector import WORKSPACE_JOB_THRESHOLD, _node_version_for_engines

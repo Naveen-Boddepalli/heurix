@@ -2,7 +2,7 @@
 # Makefile for Heurix (hx) Development & Deployment
 # ==============================================================================
 
-.PHONY: help test cov perf lint format typecheck qa check build docker-build docker-run site-dev site-build clean install
+.PHONY: help test cov perf lint format typecheck qa check realworld build docker-build docker-run site-dev site-build clean install
 
 VENV = .venv
 PYTHON = $(VENV)/bin/python
@@ -22,6 +22,7 @@ help:
 	@echo "  make typecheck     Type check with mypy"
 	@echo "  make qa            Run every CI gate: lint, format check, mypy, coverage"
 	@echo "  make check         Run Heurix drift detection"
+	@echo "  make realworld     Run Heurix against the pinned public repos in scripts/realworld"
 	@echo "  make build         Build Python distribution packages (wheel, sdist)"
 	@echo "  make docker-build  Build local Docker container image"
 	@echo "  make docker-run    Run local Docker container against current directory"
@@ -52,6 +53,10 @@ qa: lint typecheck cov perf
 
 check:
 	$(HX) check --security
+
+# Clones into ~/.cache/heurix-realworld; pass options with ARGS, e.g. make realworld ARGS="--only flask"
+realworld:
+	$(PYTHON) scripts/realworld/run.py $(ARGS)
 
 build:
 	$(PYTHON) -c "from setuptools.build_meta import build_sdist; build_sdist('dist')"

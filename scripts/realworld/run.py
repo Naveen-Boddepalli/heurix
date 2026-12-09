@@ -91,8 +91,8 @@ def run(cmd: list[str], cwd: Path | None = None, timeout: float = 300) -> dict[s
         "cmd": " ".join(cmd),
         "rc": rc,
         "secs": round(time.monotonic() - start, 2),
-        "out": out[-20000:],
-        "err": err[-20000:],
+        "out": out,
+        "err": err,
     }
 
 
@@ -281,6 +281,8 @@ def check_repo(repo: Repo, args: argparse.Namespace) -> dict[str, Any]:
     }
 
     result["issues"] = find_issues(result)
+    for step in steps.values():  # keep the results small; the checks above saw the whole output
+        step["out"], step["err"] = step["out"][-20000:], step["err"][-20000:]
     if not args.keep_work:
         shutil.rmtree(work, ignore_errors=True)
     return result

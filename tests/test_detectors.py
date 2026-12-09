@@ -963,7 +963,10 @@ def test_rust_workspace_members_and_exclude(tmp_path: Path):
     assert pkg_by_path["crates/core"].cache_dependency_path == "Cargo.lock"
     assert pkg_by_path["crates/core"].install_cmd == "cargo fetch"
     assert pkg_by_path["crates/cli"].framework == "Axum"
-    assert pkg_by_path["crates/cli"].runtime_version == "1.80.0"
+    # Its own rust-toolchain (1.80.0) isn't used by `cargo --workspace` run from the root.
+    assert pkg_by_path["crates/cli"].runtime_version == "1.79.0"
+    assert pkg_by_path["crates/cli"].version_source == "rust-toolchain.toml"
+    assert any("crates/cli: its rust-toolchain (1.80.0) doesn't apply" in e for e in v_ctx.explain_log)
     # The members are tested by one workspace-wide job at the root.
     assert all(p.in_root_job for p in v_ctx.monorepo_packages)
     assert root_rust.runs_workspace is True

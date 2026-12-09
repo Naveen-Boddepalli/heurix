@@ -2,7 +2,7 @@
 
 All notable changes to Heurix (`hx`) are documented here.
 
-## Unreleased
+## 0.7.0 — 2026-12-10
 
 Upgrading: these fixes come from running Heurix on 30 public repositories it had never seen. In 14 of them the generated workflow would have failed on its first run. Go projects now get a lint step only when they have a golangci-lint v2 config, and re-running `hx generate` removes the `golangci-lint v1.57` step that earlier versions added (mark it `# @heurix:preserve` to keep it). A repository whose only C/C++ files are sources with no CMake, Make, Conan or vcpkg file loses its C/C++ job. Python jobs get no test step when there are no tests to collect and no lint step for a linter the job doesn't install, and re-running `hx generate` removes such steps that earlier versions added unless you edited them or marked them `# @heurix:preserve`. A repository whose only Python files are scripts (no manifest and no tests) gets no Python job. A `pyproject.toml` with `[dependency-groups]` but no `uv.lock` or `[tool.uv]` now installs with pip instead of uv.
 

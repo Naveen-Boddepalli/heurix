@@ -1,8 +1,10 @@
 """
 Merges that damaged existing workflows in real repositories: a hand-written `test` job taken over
 (Express), `paths` added beside `paths-ignore` (Hono), untouched lists re-indented (ripgrep),
-blank lines dropped (pydantic), output that changed from run to run (Datasette) and `CI.yml`
-handled differently on macOS and Linux (Axum).
+blank lines dropped (pydantic), output that changed from run to run (Datasette), `CI.yml`
+handled differently on macOS and Linux (Axum), and untouched jobs rewritten in the file's main
+layout: a second list indentation (ripgrep, redis), multi-line flow lists (LangGraph), `run :`
+(Axum).
 """
 
 from __future__ import annotations
@@ -906,3 +908,156 @@ def test_expression_matrix_is_kept_and_changed_strategy_keys_are_listed():
     doc, merger, _ = _merge(HEADER + job.format(strategy=fail_fast), HEADER + job.format(strategy=generated))
     assert doc["jobs"]["test"]["strategy"]["fail-fast"] is False
     assert merger.replaced == ["jobs.test.strategy.fail-fast: 'true' -> 'false'"]
+
+
+# ---------------------------------------------------------------------------
+# E1-E3: jobs and keys the merge doesn't change keep their text byte for byte
+# ---------------------------------------------------------------------------
+
+# Most jobs put `- ` flush with `steps:`; `docs` (ripgrep) and `sanitizer` (redis) indent it.
+RIPGREP_MIXED = """name: ci
+on:
+  pull_request:
+  push:
+    branches:
+    - master
+jobs:
+  rustfmt:
+    runs-on: ubuntu-latest
+    steps:
+    - uses: actions/checkout@v4
+    - run: cargo fmt --all --check
+
+  docs:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+      - name: Check documentation
+        env:
+          RUSTDOCFLAGS: -D warnings
+        run: cargo doc --no-deps
+
+  sanitizer:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - name: make
+        # build with TLS module just for compilation coverage
+        run: make SANITIZER=address
+      - name: Fix up Cargo.lock
+        run : cargo +nightly update -p version_check@0.1.0 --precise 0.1.4
+
+  clippy:
+    runs-on: ubuntu-latest
+    steps:
+    - uses: actions/checkout@v4
+    - run: cargo clippy
+"""
+
+
+def test_untouched_jobs_keep_their_own_indentation_and_spacing(tmp_path: Path):
+    # E1 (ripgrep, redis) and E3 (axum: `run :`): only the added job follows the file's layout.
+    repo = _write(tmp_path / "ripgrep", {**RUST_REPO, ".github/workflows/ci.yml": RIPGREP_MIXED})
+    _generate(repo)
+    merged = _ci(repo)
+    assert merged.startswith(RIPGREP_MIXED)
+    added = merged[len(RIPGREP_MIXED) :]
+    assert added.startswith("  test:\n")
+    assert "\n    steps:\n    - name: Checkout repository\n" in added
+
+    _generate(repo)
+    assert _ci(repo) == merged
+
+
+LANGGRAPH_STYLE = """name: CI
+
+on:
+  push:
+    branches:
+      - main
+  pull_request:
+  \n
+permissions:
+  contents: read
+
+jobs:
+  lint:
+    name: cd ${{ matrix.working-directory }}
+    strategy:
+      matrix:
+        working-directory:
+          [
+            "libs/langgraph",
+            "libs/sdk-py",
+          ]
+    uses: ./.github/workflows/_lint.yml
+    with:
+      working-directory: ${{ matrix.working-directory }}
+
+  ci_success:
+    name: "CI Success"
+    needs:
+      [
+        lint,
+      ]
+    if: |
+      always()
+    runs-on: ubuntu-latest
+    steps:
+      - run: echo done
+"""
+
+
+def test_multi_line_flow_lists_and_whitespace_only_lines_are_kept(tmp_path: Path):
+    # E2 (langgraph): prettier-style flow lists and a line holding only spaces stay as written.
+    repo = _write(tmp_path / "langgraph", {**PYTHON_REPO, ".github/workflows/ci.yml": LANGGRAPH_STYLE})
+    _generate(repo)
+    merged = _ci(repo)
+    assert merged.startswith(LANGGRAPH_STYLE)
+    assert merged[len(LANGGRAPH_STYLE) :].startswith("  test:\n")
+
+    _generate(repo)
+    assert _ci(repo) == merged
+
+
+def test_changed_job_keeps_the_text_of_its_unchanged_keys():
+    # Inside a job the merge updates, keys it leaves alone keep their text too.
+    existing = (
+        HEADER
+        + """name: CI
+jobs:
+  test:
+    runs-on: ubuntu-22.04
+    strategy:
+      matrix:
+        node-version:
+          [
+            "20",
+            "22",
+          ]
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v7
+      - name: Run tests (node)
+        run: npm test
+"""
+    )
+    new = existing.replace("ubuntu-22.04", "ubuntu-latest").replace(
+        '\n          [\n            "20",\n            "22",\n          ]', " ['20', '22']"
+    )
+    merged = SmartMerger().merge_yaml(existing, new)
+    assert merged == existing.replace("ubuntu-22.04", "ubuntu-latest")
+
+
+def test_comments_before_a_removed_job_are_not_brought_back():
+    # The splice takes the blank and comment lines after a key only when the merge kept them.
+    from heurix.core.merger import _collect_splices
+
+    yaml = YAML()
+    original = "a: 1\n\n# about b\nb: 2\n"
+    dumped = "a: 1\nc: 3\n"
+    splices: list[tuple[int, int, int, int]] = []
+    o_lines, d_lines = original.split("\n"), dumped.split("\n")
+    _collect_splices(yaml.load(original), yaml.load(dumped), o_lines, d_lines, len(o_lines), len(d_lines), splices)
+    assert splices == [(0, 1, 0, 1)]

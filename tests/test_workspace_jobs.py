@@ -175,6 +175,20 @@ def test_cargo_workspace_gets_one_job(tmp_path: Path, root_manifest: str):
     assert _check_findings(tmp_path) == []
 
 
+@pytest.mark.parametrize("root_toolchain", [None, "1.85.0"], ids=["default", "root-pinned"])
+def test_member_rust_toolchain_file_does_not_apply_to_the_root_job(tmp_path: Path, root_toolchain: str | None):
+    # E4 (Axum): axum-macros has its own rust-toolchain (nightly for its UI tests). The root job runs
+    # `cargo --workspace` from the root, where rustup uses the root's toolchain, so generate sets up
+    # that one and check mustn't ask for the member's.
+    files = {**CARGO_VIRTUAL, "crates/regex/rust-toolchain": "nightly-2026-05-04\n"}
+    if root_toolchain:
+        files["rust-toolchain"] = f"{root_toolchain}\n"
+    _write(tmp_path / "axum", files)
+    jobs, _ = _generate(tmp_path / "axum")
+    assert _setup_value(_only_job(jobs), "toolchain") == (root_toolchain or "stable")
+    assert _check_findings(tmp_path / "axum") == []
+
+
 def test_check_still_reports_crates_a_root_job_does_not_test(tmp_path: Path):
     workflow = """\
 name: ci

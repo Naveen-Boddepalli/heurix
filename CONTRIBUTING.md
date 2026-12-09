@@ -44,6 +44,18 @@ CI also runs Heurix on its own workflows. Run it locally with:
 make check   # hx check --security
 ```
 
+### Real-world repositories
+
+`make realworld` runs Heurix against the public repositories pinned in `scripts/realworld/repos.txt`, the way a new user would: `scan`, `check` (including the JSON and SARIF reports), `diff`, then `generate` twice, once merging into the repo's own CI workflow and once with it removed, `check` after each, and [actionlint](https://github.com/rhysd/actionlint) on every generated workflow if it is installed. It flags crashes, failing commands, output that changes on a second `generate`, merges that change the repo's own jobs or triggers, and actionlint errors, then prints a scorecard. The generated workflows aren't run.
+
+```bash
+make realworld                                   # all repos; clones are cached in ~/.cache/heurix-realworld
+make realworld ARGS="--only hono express"        # repos whose name contains a word
+make realworld ARGS="--baseline ~/.cache/heurix-realworld/results/<earlier run>"   # what changed since then
+```
+
+Run it before a release and when you change detection or merging. Compare with a run from `main` to see what your change fixed or broke. A scheduled workflow (`realworld.yml`) also runs it every week.
+
 ## Docs and the website
 
 Guides live in `docs/`, and the site (docs reader and in-browser playground) is in `site/`:

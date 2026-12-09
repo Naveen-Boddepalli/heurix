@@ -7,25 +7,95 @@ from __future__ import annotations
 
 from collections.abc import Mapping
 from dataclasses import dataclass, field
+from typing import Any
 
 from ruamel.yaml import YAML
 
-_jsonschema = None
+# ---------------------------------------------------------------------------
+# Minimal structural schema checker
+# ---------------------------------------------------------------------------
+# The schemas below only describe the rough shape of generated files, so a full
+# JSON Schema implementation (jsonschema + referencing + rpds-py) is not needed.
+# This supports exactly the keywords they use: type (single or list), required,
+# properties, additionalProperties (as a schema), minProperties, items, oneOf.
+# Unknown keywords raise so a future schema edit cannot be silently ignored.
+
+_SUPPORTED_KEYWORDS = frozenset(
+    {"type", "required", "properties", "additionalProperties", "minProperties", "items", "oneOf"}
+)
 
 
-def _get_jsonschema():
-    """Lazily load jsonschema, referencing, and rpds on demand."""
-    global _jsonschema
-    if _jsonschema is None:
-        import jsonschema as _jsonschema
-    return _jsonschema
+def _is_type(value: Any, type_name: str) -> bool:
+    if type_name == "object":
+        return isinstance(value, Mapping)
+    if type_name == "array":
+        return isinstance(value, list)
+    if type_name == "string":
+        return isinstance(value, str)
+    if type_name == "boolean":
+        return isinstance(value, bool)
+    if type_name == "null":
+        return value is None
+    if type_name == "integer":
+        if isinstance(value, bool):
+            return False
+        return isinstance(value, int) or (isinstance(value, float) and value.is_integer())
+    if type_name == "number":
+        return isinstance(value, (int, float)) and not isinstance(value, bool)
+    raise ValueError(f"Unsupported schema type: {type_name!r}")
 
 
-def __getattr__(name: str):
-    """Module-level attribute fallback for external consumers/mocking."""
-    if name == "jsonschema":
-        return _get_jsonschema()
-    raise AttributeError(f"module '{__name__}' has no attribute '{name}'")
+def _short_repr(value: Any, limit: int = 80) -> str:
+    text = repr(value)
+    return text if len(text) <= limit else text[: limit - 3] + "..."
+
+
+def _at(path: tuple[str, ...]) -> str:
+    return f" (at {'.'.join(path)})" if path else ""
+
+
+def schema_errors(instance: Any, schema: Mapping[str, Any], path: tuple[str, ...] = ()) -> list[str]:
+    """Return human-readable violations of ``schema`` by ``instance`` (empty when valid)."""
+    unknown = set(schema) - _SUPPORTED_KEYWORDS
+    if unknown:
+        raise ValueError(f"Unsupported schema keyword(s): {', '.join(sorted(unknown))}")
+
+    if "type" in schema:
+        types = schema["type"] if isinstance(schema["type"], list) else [schema["type"]]
+        if not any(_is_type(instance, t) for t in types):
+            expected = ", ".join(repr(t) for t in types)
+            return [f"{_short_repr(instance)} is not of type {expected}{_at(path)}"]
+
+    errors: list[str] = []
+
+    if "oneOf" in schema:
+        matches = sum(1 for sub in schema["oneOf"] if not schema_errors(instance, sub, path))
+        if matches == 0:
+            errors.append(f"{_short_repr(instance)} is not valid under any of the given schemas{_at(path)}")
+        elif matches > 1:
+            errors.append(f"{_short_repr(instance)} is valid under more than one of the given schemas{_at(path)}")
+
+    if isinstance(instance, Mapping):
+        for key in schema.get("required", ()):
+            if key not in instance:
+                errors.append(f"{key!r} is a required property{_at(path)}")
+        min_props = schema.get("minProperties")
+        if min_props is not None and len(instance) < min_props:
+            detail = "should be non-empty" if min_props == 1 else f"has fewer than {min_props} properties"
+            errors.append(f"{_short_repr(instance)} {detail}{_at(path)}")
+        properties = schema.get("properties", {})
+        additional = schema.get("additionalProperties")
+        for key, value in instance.items():
+            if key in properties:
+                errors.extend(schema_errors(value, properties[key], (*path, str(key))))
+            elif isinstance(additional, Mapping):
+                errors.extend(schema_errors(value, additional, (*path, str(key))))
+
+    if isinstance(instance, list) and "items" in schema:
+        for index, item in enumerate(instance):
+            errors.extend(schema_errors(item, schema["items"], (*path, str(index))))
+
+    return errors
 
 
 # Lightweight structural schema for GitHub Actions workflow
@@ -147,11 +217,10 @@ class PreflightValidator:
 
             if schema_entry is not None:
                 label, schema = schema_entry
-                js = _get_jsonschema()
-                try:
-                    js.validate(instance=doc, schema=schema)
-                except js.ValidationError as ve:
-                    errors.append(f"{label}{doc_suffix}: {ve.message}")
+                violations = schema_errors(doc, schema)
+                if violations:
+                    # Report the first violation, matching the previous single-error behaviour.
+                    errors.append(f"{label}{doc_suffix}: {violations[0]}")
 
         return (len(errors) == 0), errors
 

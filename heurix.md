@@ -113,7 +113,7 @@ The architecture enforces a strict unidirectional data flow across five decouple
           │  (Python, Node, Rust, Go, C++, Docker, Compose parsers)
           ▼
 [ 3. Project Context Graph (IR) ] 
-          │  (Strongly-typed Pydantic Intermediate Representation)
+          │  (Strongly-typed Intermediate Representation)
           ▼
 [ 4. Rule Engine & Jinja2/AST Synthesizer ] 
           │  (Maps IR -> Target YAML AST + Smart Merge with existing files)
@@ -123,20 +123,20 @@ The architecture enforces a strict unidirectional data flow across five decouple
 ```
 
 ### The Intermediate Representation (Project Context Schema)
-All scanners and parsers output into a strict, strongly-typed `ProjectContext` model (built with `Pydantic`). Generators **never** read the filesystem directly; they only read `ProjectContext`.
+All scanners and parsers output into a strict, strongly-typed `ProjectContext` model (dataclasses built on Heurix's small `heurix.core.model.Model` base). Generators **never** read the filesystem directly; they only read `ProjectContext`.
 
 ```python
-from pydantic import BaseModel
+from heurix.core.model import Model
 from typing import List, Optional, Dict
 
-class ServiceRequirement(BaseModel):
+class ServiceRequirement(Model):
     name: str                  # e.g., "postgres", "redis"
     image: str                 # e.g., "postgres:16-alpine"
     ports: List[int]           # e.g., [5432]
     env: Dict[str, str]        # e.g., {"POSTGRES_PASSWORD": "test"}
     source_file: str           # For --explain output (e.g., "docker-compose.yml")
 
-class LanguageContext(BaseModel):
+class LanguageContext(Model):
     language: str              # e.g., "python", "node", "cpp", "go"
     runtime_version: str       # e.g., "3.12", "20.x"
     version_source: str        # e.g., ".python-version"
@@ -147,13 +147,13 @@ class LanguageContext(BaseModel):
     lint_cmd: Optional[str]    # e.g., "ruff check ."
     working_dir: str = "."     # Supports monorepo sub-packages
 
-class ContainerContext(BaseModel):
+class ContainerContext(Model):
     dockerfile_path: str
     exposed_ports: List[int]
     base_image: str
     has_healthcheck: bool
 
-class ProjectContext(BaseModel):
+class ProjectContext(Model):
     repo_name: str
     is_monorepo: bool
     languages: List[LanguageContext]
@@ -169,8 +169,8 @@ class ProjectContext(BaseModel):
 
 ### Core Dependencies
 * **Language:** Python 3.10+
-* **CLI & TUI:** `typer` (CLI routing), `rich` (tables, trees, syntax-highlighted diffs, spinners), `rich` prompts, or `questionary` arrow-key menus when the optional `interactive` extra is installed.
-* **Data Modeling & Validation:** `pydantic` (Intermediate Representation & config validation); generated GitHub Actions, Dependabot and K8s YAML is checked against small built-in structural schemas.
+* **CLI & TUI:** a small built-in argument parser (`heurix.ui.cliparse`), `rich` (tables, trees, syntax-highlighted diffs, spinners), `rich` prompts, or `questionary` arrow-key menus when the optional `interactive` extra is installed.
+* **Data Modeling & Validation:** `heurix.core.model` (typed dataclasses with pydantic-compatible validation for the Intermediate Representation and `.heurix.toml`); generated GitHub Actions, Dependabot and K8s YAML is checked against small built-in structural schemas.
 * **File Traversal:** `pathspec` (fast `.gitignore`-compliant file tree walking).
 * **Config Parsers:** `tomli` / `tomli-w` (TOML), `dockerfile-parse` or custom lexer (Dockerfiles), `packaging` (version specifier parsing).
 * **YAML & Templating:** `jinja2` (structural composition) + `ruamel.yaml` (comment-preserving AST manipulation and round-trip smart merging).
@@ -181,14 +181,14 @@ autoyaml/
 ├── pyproject.toml
 ├── src/
 │   └── autoyaml/
-│       ├── cli.py                  # Typer entrypoints (generate, diff, check, init)
+│       ├── cli.py                  # CLI entrypoints (generate, diff, check, init)
 │       ├── ui/
 │       │   ├── console.py          # Rich explain-tree & spinner rendering
 │       │   ├── differ.py           # Side-by-side & unified terminal diff viewer
 │       │   └── prompts.py          # Interactive ambiguity resolution
 │       ├── core/
 │       │   ├── indexer.py          # Gitignore-aware fast repository scanner
-│       │   ├── context.py          # Pydantic ProjectContext models (IR)
+│       │   ├── context.py          # ProjectContext models (IR)
 │       │   ├── merger.py           # ruamel.yaml AST smart-merge & comment preservation
 │       │   └── validator.py        # Pre-flight JSON schema & syntax verification
 │       ├── detectors/              # Modular language/stack providers
@@ -214,9 +214,9 @@ autoyaml/
 ## 7. Phased Execution Roadmap
 
 ### Phase 1: Core Engine, Indexer & IR Foundation (Weeks 1–2)
-* Set up `pyproject.toml`, `typer` CLI skeleton, and `Rich` console logging.
+* Set up `pyproject.toml`, CLI skeleton, and `Rich` console logging.
 * Build the `RepoIndexer` using `pathspec` so the scanner reads relevant config files in $<50\text{ ms}$ while ignoring `node_modules`, `.git`, and virtual environments.
-* Define the `ProjectContext` Pydantic models and the abstract `BaseDetector` plugin class.
+* Define the `ProjectContext` models and the abstract `BaseDetector` plugin class.
 
 ### Phase 2: Deep Heuristic Detectors (Weeks 3–4)
 * Implement `PythonDetector`, `NodeDetector`, `CppDetector`, and `DockerDetector`.

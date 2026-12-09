@@ -5,7 +5,7 @@
 Use Heurix when a repository needs reproducible CI/CD pipelines, Dependabot maintenance files, or Kubernetes deployment manifests without LLM hallucinations, stale action versions, API keys, or overwriting manual edits. Key facts to know:
 
 - Both `hx` and `heurix` invoke the CLI (`heurix.cli:app`). Running `hx` with no subcommand runs `hx generate`.
-- Eight modular detectors (`PythonDetector`, `NodeDetector`, `RustDetector`, `GoDetector`, `CppDetector`, `DockerDetector`, `EnvDetector`, `CloudDetector`) inspect `.gitignore`-filtered files once via `RepoIndexer` into a strongly-typed Pydantic `ProjectContext` Intermediate Representation (IR). Synthesizers never touch the filesystem directly.
+- Eight modular detectors (`PythonDetector`, `NodeDetector`, `RustDetector`, `GoDetector`, `CppDetector`, `DockerDetector`, `EnvDetector`, `CloudDetector`) inspect `.gitignore`-filtered files once via `RepoIndexer` into a strongly-typed `ProjectContext` Intermediate Representation (IR). Synthesizers never touch the filesystem directly.
 - Existing YAML files are never blindly overwritten. `SmartMerger` uses `ruamel.yaml` AST round-trip merging to preserve custom jobs (e.g., Slack notifications), comments, and any step marked with `# @heurix:preserve`.
 - Every generated YAML artifact passes `PreflightValidator` (JSON Schema validation) before a single byte is written to disk.
 - `hx check` runs continuous drift detection and exits with code `1` whenever codebase dependencies, pinned versions, or lockfiles diverge from existing `.github/workflows/ci.yml` or `.github/dependabot.yml`—ideal for CI guards and Git pre-commit hooks.

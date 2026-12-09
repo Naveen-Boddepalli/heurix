@@ -61,7 +61,7 @@ All inputs (`path`, `security`, `format`, `output-file`, `fail-on-findings`, `ve
 
 ## Overview
 
-**Heurix** (CLI alias: `hx`) is an offline-capable, pure-logic codebase scanner and infrastructure YAML synthesizer. It inspects `.gitignore`-filtered repository files once via `RepoIndexer` into a strongly-typed Pydantic `ProjectContext` Intermediate Representation (IR), cross-references lockfiles, manifests, Dockerfiles, compose configurations, `.env` templates, and cloud deployment targets, and deterministically synthesizes schema-validated CI/CD workflows, Dependabot maintenance files, and Kubernetes manifests.
+**Heurix** (CLI alias: `hx`) is an offline-capable, pure-logic codebase scanner and infrastructure YAML synthesizer. It inspects `.gitignore`-filtered repository files once via `RepoIndexer` into a strongly-typed `ProjectContext` Intermediate Representation (IR), cross-references lockfiles, manifests, Dockerfiles, compose configurations, `.env` templates, and cloud deployment targets, and deterministically synthesizes schema-validated CI/CD workflows, Dependabot maintenance files, and Kubernetes manifests.
 
 ### Why Pure Logic?
 - **100% Deterministic & Reproducible:** No LLM hallucinations or non-determinism; vetted action pins with least-privilege `permissions: contents: read` and customizable action versions/commit SHAs via `.heurix.toml`.
@@ -255,9 +255,9 @@ heurix/
 ├── .github/workflows/              # ci.yml, pages.yml, docker-publish.yml, publish-pypi.yml
 ├── src/
 │   └── heurix/
-│       ├── cli.py                  # Typer CLI entrypoint & path-safe file writer
+│       ├── cli.py                  # CLI entrypoint & path-safe file writer
 │       ├── core/
-│       │   ├── context.py          # Pydantic ProjectContext IR & DeploymentTarget models
+│       │   ├── context.py          # ProjectContext IR & DeploymentTarget models
 │       │   ├── indexer.py          # .gitignore-aware repo indexer & language scorer
 │       │   ├── merger.py           # ruamel.yaml recursive AST merge & comment preservation
 │       │   ├── validator.py        # Multi-doc pre-flight JSON schema validator

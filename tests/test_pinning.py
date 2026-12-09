@@ -9,8 +9,8 @@ import subprocess
 from pathlib import Path
 
 import pytest
-from typer.testing import CliRunner
 
+from cli_runner import CliRunner
 from heurix.cli import app
 from heurix.core import pinning
 from heurix.core.pinning import PinError, PinResult, RefResolver, git_ls_remote, pin_text

@@ -7,7 +7,6 @@ from __future__ import annotations
 import shutil
 from pathlib import Path
 
-import typer
 from rich.console import Console
 from rich.markup import escape
 from rich.panel import Panel
@@ -25,6 +24,7 @@ from heurix.core.security import audit_workflows
 from heurix.core.validator import PreflightValidator
 from heurix.detectors import analyze_repository
 from heurix.synthesizers import synthesize_all
+from heurix.ui.cliparse import CommandLine, option
 from heurix.ui.console import (
     print_banner,
     print_explain_tree,
@@ -43,15 +43,16 @@ from heurix.ui.prompts import (
 )
 from heurix.ui.report import REPORT_FORMATS, render_json, render_sarif
 
-app = typer.Typer(
-    name="hx",
-    help="Deterministic Codebase Scanner & Automated YAML Synthesizer.",
-    no_args_is_help=False,
-    add_completion=False,
-)
 console = Console()
 # Diagnostics go here when stdout carries a machine-readable report.
 err_console = Console(stderr=True)
+
+
+class Exit(SystemExit):
+    """Stop the current command with an exit code (0 = success)."""
+
+    def __init__(self, code: int = 0) -> None:
+        super().__init__(code)
 
 
 def resolve_safe_path(base_dir: Path, rel_path: str | Path) -> Path:
@@ -80,7 +81,7 @@ def _resolve_or_exit(repo_path: Path, rel_path: str | Path) -> Path:
                 border_style="red",
             )
         )
-        raise typer.Exit(code=1) from e
+        raise Exit(1) from e
 
 
 def _resolve_repo_dir_or_exit(path: str) -> Path:
@@ -88,10 +89,10 @@ def _resolve_repo_dir_or_exit(path: str) -> Path:
     repo_path = Path(path).resolve()
     if not repo_path.exists():
         console.print(f"[bold red]Error:[/bold red] Directory '{path}' does not exist.")
-        raise typer.Exit(code=1)
+        raise Exit(1)
     if not repo_path.is_dir():
         console.print(f"[bold red]Error:[/bold red] '{path}' is not a directory.")
-        raise typer.Exit(code=1)
+        raise Exit(1)
     return repo_path
 
 
@@ -117,7 +118,7 @@ def _synthesize_or_exit(
                 border_style="red",
             )
         )
-        raise typer.Exit(code=1) from e
+        raise Exit(1) from e
 
 
 def _nothing_detected(context: ProjectContext) -> str | None:
@@ -149,10 +150,11 @@ def _print_context_warnings(context: ProjectContext, out: Console | None = None)
         (out or console).print(f"[yellow]⚠ Warning:[/yellow] {escape(warning)}")
 
 
-def version_callback(value: bool):
-    if value:
-        console.print(f"[bold cyan]Heurix (hx)[/bold cyan] version [green]{__version__}[/green]")
-        raise typer.Exit()
+def _print_version() -> None:
+    console.print(f"[bold cyan]Heurix (hx)[/bold cyan] version [green]{__version__}[/green]")
+
+
+app = CommandLine("hx", help="Deterministic Codebase Scanner & Automated YAML Synthesizer.", version=_print_version)
 
 
 def _run_generate(
@@ -169,7 +171,7 @@ def _run_generate(
     strict: bool = False,
     allow_empty: bool = False,
 ) -> None:
-    """Core generate/diff workflow using pure Python arguments (safe from Typer OptionInfo)."""
+    """Core generate/diff workflow shared by `hx`, `hx generate` and `hx diff`."""
     effective_diff_style = ("side-by-side" if side_by_side else (diff_style or "unified")).strip().lower()
     try:
         resolve_diff_style(effective_diff_style)
@@ -181,7 +183,7 @@ def _run_generate(
                 border_style="red",
             )
         )
-        raise typer.Exit(code=1) from e
+        raise Exit(1) from e
 
     print_banner()
 
@@ -259,7 +261,7 @@ def _run_generate(
             for err in errors:
                 console.print(f"  [red]✖ {escape(err)}[/red]")
         console.print("[bold red]Pre-flight validation failed. Aborting write to protect repository.[/bold red]")
-        raise typer.Exit(code=1)
+        raise Exit(1)
 
     if outcome.has_warnings:
         print_validation_warnings(outcome.optional_warnings)
@@ -305,7 +307,7 @@ def _run_generate(
                         border_style="red",
                     )
                 )
-                raise typer.Exit(code=1) from e
+                raise Exit(1) from e
 
             if non_destructive and merger.replaced:
                 console.print(f"[yellow]⚠ {rel_path}: these existing values will be replaced:[/yellow]")
@@ -405,50 +407,56 @@ def _run_generate(
     )
 
 
-@app.callback(invoke_without_command=True)
-def main(
-    ctx: typer.Context,
-    version: bool | None = typer.Option(
-        None, "--version", "-v", callback=version_callback, is_eager=True, help="Show version."
-    ),
-):
+@app.set_default
+def main() -> None:
     """
     Heurix CLI (alias: hx). Run 'hx generate' to scan and synthesize YAML configs.
     """
-    if ctx.invoked_subcommand is None:
-        # Default behavior when running 'hx' without subcommand
-        _run_generate(
-            path=".",
-            explain=True,
-            dry_run=False,
-            diff=False,
-            yes=False,
-            non_interactive=False,
-            k8s=True,
-            side_by_side=False,
-            diff_style="unified",
-            strict=False,
-        )
+    # Default behavior when running 'hx' without subcommand
+    _run_generate(
+        path=".",
+        explain=True,
+        dry_run=False,
+        diff=False,
+        yes=False,
+        non_interactive=False,
+        k8s=True,
+        side_by_side=False,
+        diff_style="unified",
+        strict=False,
+    )
 
 
-@app.command()
+@app.command(
+    option("path", "--path", "-p", value=True, help="Root directory of the repository to scan."),
+    option("explain", "--explain", off=["--no-explain"], help="Show step-by-step heuristic reasoning log."),
+    option("dry_run", "--dry-run", help="Preview synthesized files without writing to disk."),
+    option("diff", "--diff", "-d", help="Show terminal diff of proposed changes."),
+    option("yes", "--yes", "-y", help="Non-interactive mode (auto-apply without prompts)."),
+    option("non_interactive", "--non-interactive", help="Disable interactive prompts and use deterministic defaults."),
+    option("k8s", "--k8s", off=["--no-k8s"], help="Synthesize Kubernetes manifests if containerized."),
+    option("side_by_side", "--side-by-side", help="Render side-by-side diff tables."),
+    option("diff_style", "--diff-style", value=True, help="Diff style: unified, side-by-side, or auto."),
+    option("strict", "--strict", help="Treat optional manifest validation warnings as fatal errors."),
+    option(
+        "allow_empty",
+        "--allow-empty",
+        help="Allow generating workflow scaffolding even if no code or manifests are detected.",
+    ),
+)
 def generate(
-    path: str = typer.Option(".", "--path", "-p", help="Root directory of the repository to scan."),
-    explain: bool = typer.Option(True, "--explain/--no-explain", help="Show step-by-step heuristic reasoning log."),
-    dry_run: bool = typer.Option(False, "--dry-run", help="Preview synthesized files without writing to disk."),
-    diff: bool = typer.Option(False, "--diff", "-d", help="Show terminal diff of proposed changes."),
-    yes: bool = typer.Option(False, "--yes", "-y", help="Non-interactive mode (auto-apply without prompts)."),
-    non_interactive: bool = typer.Option(
-        False, "--non-interactive", help="Disable interactive prompts and use deterministic defaults."
-    ),
-    k8s: bool = typer.Option(True, "--k8s/--no-k8s", help="Synthesize Kubernetes manifests if containerized."),
-    side_by_side: bool = typer.Option(False, "--side-by-side", help="Render side-by-side diff tables."),
-    diff_style: str = typer.Option("unified", "--diff-style", help="Diff style: unified, side-by-side, or auto."),
-    strict: bool = typer.Option(False, "--strict", help="Treat optional manifest validation warnings as fatal errors."),
-    allow_empty: bool = typer.Option(
-        False, "--allow-empty", help="Allow generating workflow scaffolding even if no code or manifests are detected."
-    ),
-):
+    path: str = ".",
+    explain: bool = True,
+    dry_run: bool = False,
+    diff: bool = False,
+    yes: bool = False,
+    non_interactive: bool = False,
+    k8s: bool = True,
+    side_by_side: bool = False,
+    diff_style: str = "unified",
+    strict: bool = False,
+    allow_empty: bool = False,
+) -> None:
     """
     Scan codebase and synthesize deterministic CI/CD and infrastructure YAML files.
     """
@@ -467,13 +475,18 @@ def generate(
     )
 
 
-@app.command()
+@app.command(
+    option("path", "--path", "-p", value=True, help="Root directory of repository."),
+    option("k8s", "--k8s", off=["--no-k8s"], help="Include Kubernetes manifests."),
+    option("side_by_side", "--side-by-side", help="Render side-by-side diff tables."),
+    option("diff_style", "--diff-style", value=True, help="Diff style: unified, side-by-side, or auto."),
+)
 def diff(
-    path: str = typer.Option(".", "--path", "-p", help="Root directory of repository."),
-    k8s: bool = typer.Option(True, "--k8s/--no-k8s", help="Include Kubernetes manifests."),
-    side_by_side: bool = typer.Option(False, "--side-by-side", help="Render side-by-side diff tables."),
-    diff_style: str = typer.Option("unified", "--diff-style", help="Diff style: unified, side-by-side, or auto."),
-):
+    path: str = ".",
+    k8s: bool = True,
+    side_by_side: bool = False,
+    diff_style: str = "unified",
+) -> None:
     """
     Compare current repository state with synthesized configs without writing changes.
     """
@@ -491,18 +504,26 @@ def diff(
     )
 
 
-@app.command()
-def check(
-    path: str = typer.Option(".", "--path", "-p", help="Root directory of repository."),
-    security: bool = typer.Option(
-        False,
+@app.command(
+    option("path", "--path", "-p", value=True, help="Root directory of repository."),
+    option(
+        "security",
         "--security",
         help="Also audit every workflow for security issues (permissions, unpinned actions, injection).",
     ),
-    output_format: str = typer.Option(
-        "text", "--format", "-f", help="Report format: text, json, or sarif (for GitHub code scanning)."
+    option(
+        "output_format",
+        "--format",
+        "-f",
+        value=True,
+        help="Report format: text, json, or sarif (for GitHub code scanning).",
     ),
-):
+)
+def check(
+    path: str = ".",
+    security: bool = False,
+    output_format: str = "text",
+) -> None:
     """
     Continuous drift detection: verifies whether existing YAML configs match codebase requirements.
     Exits with code 1 if drift (or, with --security, a security issue) is found.
@@ -512,7 +533,7 @@ def check(
         err_console.print(
             f"[red]Unknown --format '{escape(output_format)}'. Use one of: {', '.join(REPORT_FORMATS)}.[/red]"
         )
-        raise typer.Exit(code=2)
+        raise Exit(2)
     # Keep stdout for the report itself in json/sarif mode.
     out = console if output_format == "text" else err_console
 
@@ -528,7 +549,7 @@ def check(
                 border_style="red",
             )
         )
-        raise typer.Exit(code=1)
+        raise Exit(1)
     _print_context_warnings(context, out)
     policy = HeurixPolicy.from_raw(context.policy_config)
     nothing = _nothing_detected(context)
@@ -548,12 +569,12 @@ def check(
         findings.extend(audit_workflows(repo_path))
 
     if output_format == "json":
-        typer.echo(render_json(findings))
+        print(render_json(findings))
     elif output_format == "sarif":
-        typer.echo(render_sarif(findings))
+        print(render_sarif(findings))
     else:
         _print_findings_text(findings, security=security, drift_checked=not nothing)
-    raise typer.Exit(code=1 if findings else 0)
+    raise Exit(1 if findings else 0)
 
 
 def _print_findings_text(findings: list[DriftFinding], *, security: bool, drift_checked: bool = True) -> None:
@@ -589,11 +610,14 @@ def _print_finding(f: DriftFinding) -> None:
     console.print(f"  [dim]↳ Recommendation: {escape(f.recommendation)}[/dim]\n")
 
 
-@app.command()
+@app.command(
+    option("path", "--path", "-p", value=True, help="Root directory of repository."),
+    option("dry_run", "--dry-run", help="Show what would be pinned without writing files."),
+)
 def pin(
-    path: str = typer.Option(".", "--path", "-p", help="Root directory of repository."),
-    dry_run: bool = typer.Option(False, "--dry-run", help="Show what would be pinned without writing files."),
-):
+    path: str = ".",
+    dry_run: bool = False,
+) -> None:
     """
     Pin workflow actions to full commit SHAs (uses: x@v7 -> uses: x@<sha>  # v7).
     Resolves refs with 'git ls-remote' against github.com; this is Heurix's only online command.
@@ -604,10 +628,10 @@ def pin(
             f"[yellow]This repository uses a workflow lockfile ({LOCKFILE_PATH}).[/yellow] "
             f"Pins live there, so run '{LOCK_COMMAND}' instead of 'hx pin'."
         )
-        raise typer.Exit(code=1)
+        raise Exit(1)
     if not workflow_files(repo_path):
         console.print(f"[dim]No workflows found under {WORKFLOWS_DIR}/; nothing to pin.[/dim]")
-        raise typer.Exit(code=0)
+        raise Exit(0)
 
     with console.status("Resolving action refs with git ls-remote..."):
         result = pin_workflows(repo_path)
@@ -638,13 +662,15 @@ def pin(
         console.print(
             f"[bold red]{len(result.failures)} ref(s) could not be resolved and were left as they are.[/bold red]"
         )
-        raise typer.Exit(code=1)
+        raise Exit(1)
 
 
-@app.command()
+@app.command(
+    option("path", "--path", "-p", value=True, help="Root directory of repository."),
+)
 def scan(
-    path: str = typer.Option(".", "--path", "-p", help="Root directory of repository."),
-):
+    path: str = ".",
+) -> None:
     """
     Scan codebase and output the strongly-typed ProjectContext Intermediate Representation (IR).
     """
@@ -653,26 +679,20 @@ def scan(
     console.print_json(context.model_dump_json(indent=2))
 
 
-@app.command()
+@app.command(
+    option("path", "--path", "-p", value=True, help="Root directory of repository."),
+    option(
+        "hooks", "--hooks", off=["--no-hooks"], help="Install an idempotent Git pre-commit hook running 'hx check'."
+    ),
+    option("yes", "--yes", "-y", help="Non-interactive mode (accept defaults without prompting)."),
+    option("non_interactive", "--non-interactive", help="Disable interactive prompts."),
+)
 def init(
-    path: str = typer.Option(".", "--path", "-p", help="Root directory of repository."),
-    hooks: bool | None = typer.Option(
-        None,
-        "--hooks/--no-hooks",
-        help="Install an idempotent Git pre-commit hook running 'hx check'.",
-    ),
-    yes: bool = typer.Option(
-        False,
-        "--yes",
-        "-y",
-        help="Non-interactive mode (accept defaults without prompting).",
-    ),
-    non_interactive: bool = typer.Option(
-        False,
-        "--non-interactive",
-        help="Disable interactive prompts.",
-    ),
-):
+    path: str = ".",
+    hooks: bool | None = None,
+    yes: bool = False,
+    non_interactive: bool = False,
+) -> None:
     """
     Initialize a minimal .heurix.toml policy configuration for power users.
     """
@@ -819,7 +839,7 @@ include_k8s = __INCLUDE_K8S__  # also controls whether `hx check` verifies k8s/ 
                     border_style="red",
                 )
             )
-            raise typer.Exit(code=1) from e
+            raise Exit(1) from e
 
         if hook_result.status == "created":
             console.print(
@@ -846,7 +866,7 @@ include_k8s = __INCLUDE_K8S__  # also controls whether `hx check` verifies k8s/ 
                 )
             )
             if hooks is True:
-                raise typer.Exit(code=1)
+                raise Exit(1)
 
 
 if __name__ == "__main__":

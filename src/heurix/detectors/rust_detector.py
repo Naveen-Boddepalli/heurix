@@ -179,6 +179,15 @@ class RustDetector(BaseDetector):
             )
             for pkg in context.monorepo_packages[pkg_count:]:
                 pkg.in_root_job = True
+                # rustup reads the toolchain file of the directory cargo runs in, and the root job
+                # runs from the root, so a member's own rust-toolchain file isn't used there.
+                if (pkg.runtime_version, pkg.version_source) != (root_ctx.runtime_version, root_ctx.version_source):
+                    context.add_explain(
+                        f"{member}: its {pkg.version_source} ({pkg.runtime_version}) doesn't apply to "
+                        f"`cargo --workspace` run from the root, which uses {root_ctx.runtime_version}"
+                    )
+                    pkg.runtime_version = root_ctx.runtime_version
+                    pkg.version_source = root_ctx.version_source
             framework = framework or member_ctx.framework
         context.add_explain(
             f"Cargo workspace with {len(member_dirs)} member crate(s): one job runs "

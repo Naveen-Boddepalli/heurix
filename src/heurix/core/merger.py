@@ -124,6 +124,85 @@ def _detect_layout(raw: str) -> tuple[int, int, int, bool]:
     return map_indent, seq_indent, offset, explicit_start
 
 
+def _strict_plain(value: Any) -> Any:
+    """Plain Python data for comparing parsed YAML, keeping the scalar's kind (`true` is not `1`)."""
+    if isinstance(value, dict):
+        return {str(k): _strict_plain(v) for k, v in value.items()}
+    if isinstance(value, (list, tuple)):
+        return [_strict_plain(v) for v in value]
+    for kind in (bool, int, float, str):
+        if isinstance(value, kind):
+            return (kind.__name__, value)
+    return value
+
+
+def _key_regions(node: CommentedMap, end: int) -> dict[Any, tuple[int, int]] | None:
+    """
+    The lines each key of a block mapping spans: from its key line up to the next key's line (or
+    `end`), so a region ends with the blank and comment lines between it and the next key.
+    None when the mapping can't be cut into lines (flow style, merge keys, keys sharing a line).
+    """
+    if node.fa.flow_style() or getattr(node, "merge", None) or not node.lc.data:
+        return None
+    starts = sorted((pos[0], key) for key, pos in node.lc.data.items())
+    lines = [line for line, _ in starts]
+    if len(set(lines)) != len(lines):
+        return None
+    regions = {}
+    for i, (line, key) in enumerate(starts):
+        regions[key] = (line, starts[i + 1][0] if i + 1 < len(starts) else end)
+    return regions
+
+
+def _content_end(lines: list[str], start: int, end: int) -> int:
+    """Where a key's region ends without its trailing blank and full-line comment lines."""
+    while end > start + 1 and (not lines[end - 1].strip() or lines[end - 1].lstrip().startswith("#")):
+        end -= 1
+    return end
+
+
+def _comment_text(lines: list[str]) -> list[str]:
+    return [line.strip() for line in lines if line.strip()]
+
+
+def _collect_splices(
+    orig: Any,
+    dump: Any,
+    orig_lines: list[str],
+    dump_lines: list[str],
+    orig_end: int,
+    dump_end: int,
+    splices: list[tuple[int, int, int, int]],
+) -> None:
+    """
+    Collect `(dump_start, dump_end, orig_start, orig_end)` line ranges where the dumped text of a
+    key can be replaced by its original text because the key's value is unchanged. Changed block
+    mappings are walked into. The blank and comment lines after a key come along only when their
+    comments are the same in both texts (the merge moves or drops comments around jobs it changes).
+    """
+    if not isinstance(orig, CommentedMap) or not isinstance(dump, CommentedMap):
+        return
+    orig_regions = _key_regions(orig, orig_end)
+    dump_regions = _key_regions(dump, dump_end)
+    if orig_regions is None or dump_regions is None:
+        return
+    for key, (d_start, d_end) in dump_regions.items():
+        if key not in orig_regions:
+            continue
+        o_start, o_end = orig_regions[key]
+        o_col, d_col = orig.lc.key(key)[1], dump.lc.key(key)[1]
+        if _strict_plain(orig[key]) != _strict_plain(dump[key]):
+            _collect_splices(orig[key], dump[key], orig_lines, dump_lines, o_end, d_end, splices)
+            continue
+        if o_col != d_col or orig_lines[o_start][:o_col].strip() or dump_lines[d_start][:d_col].strip():
+            continue
+        o_content, d_content = _content_end(orig_lines, o_start, o_end), _content_end(dump_lines, d_start, d_end)
+        if _comment_text(orig_lines[o_content:o_end]) == _comment_text(dump_lines[d_content:d_end]):
+            splices.append((d_start, d_end, o_start, o_end))
+        else:
+            splices.append((d_start, d_content, o_start, o_content))
+
+
 def _strip_parked_comments(node: Any, max_col: int) -> None:
     """
     Remove the full-line comments (indented no deeper than `max_col`) that ruamel parked at
@@ -659,6 +738,8 @@ class SmartMerger:
 
         if not existing_docs or not new_docs:
             return new_content
+        # The merge changes the parsed tree in place, so keep an untouched copy for splicing.
+        original_doc = self.yaml.load(existing_content) if len(existing_docs) == 1 else None
 
         # Multi-document YAML path
         if len(existing_docs) > 1 or len(new_docs) > 1:
@@ -680,7 +761,44 @@ class SmartMerger:
                 self._retire_run_as_non_root(existing_doc, new_doc)
             merged_doc = deep_merge_nodes(existing_doc, new_doc)
 
-        return self._dump(merged_doc, existing_content)
+        return self._splice_unchanged(original_doc, existing_content, self._dump(merged_doc, existing_content))
+
+    def _splice_unchanged(self, original_doc: Any, original: str, dumped: str) -> str:
+        """
+        Put back the original text of every mapping key whose value the merge left unchanged.
+
+        ruamel re-emits the whole file in one layout, so without this a job the merge never touched
+        could still change on disk: a second sequence indentation in the same file, a multi-line flow
+        list, `run :`, a whitespace-only line. Keys whose value changed are walked into, so only
+        the parts that really changed keep ruamel's layout. The result must parse to the same data
+        as `dumped`, or `dumped` is returned.
+        """
+        if not isinstance(original_doc, CommentedMap) or "\t" in original:
+            return dumped
+        try:
+            dumped_doc = self.yaml.load(dumped)
+        except Exception:
+            return dumped
+        if not isinstance(dumped_doc, CommentedMap):
+            return dumped
+        # Without the empty string after the final newline: it isn't a blank line of the last key.
+        orig_lines = original.replace("\r\n", "\n").removesuffix("\n").split("\n")
+        dump_lines = dumped.removesuffix("\n").split("\n")
+        splices: list[tuple[int, int, int, int]] = []
+        _collect_splices(original_doc, dumped_doc, orig_lines, dump_lines, len(orig_lines), len(dump_lines), splices)
+        if not splices:
+            return dumped
+        out = list(dump_lines)
+        for d_start, d_end, o_start, o_end in sorted(splices, reverse=True):
+            out[d_start:d_end] = orig_lines[o_start:o_end]
+        spliced = "\n".join(out)
+        if dumped.endswith("\n") and not spliced.endswith("\n"):
+            spliced += "\n"
+        try:
+            same = _strict_plain(self.yaml.load(spliced)) == _strict_plain(dumped_doc)
+        except Exception:
+            same = False
+        return spliced if same else dumped
 
     def _retire_run_as_non_root(self, existing_doc: Any, new_doc: Any) -> None:
         """

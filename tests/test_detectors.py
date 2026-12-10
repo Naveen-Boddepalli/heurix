@@ -927,7 +927,7 @@ def test_rust_workspace_members_and_exclude(tmp_path: Path):
     (virt / "rust-toolchain.toml").write_text('[toolchain]\nchannel = "1.79.0"\n', encoding="utf-8")
     (virt / "Cargo.lock").write_text("", encoding="utf-8")
     (virt / "Cargo.toml").write_text(
-        '[workspace]\nmembers = ["crates/*"]\nexclude = ["crates/ignored"]\n',
+        '[workspace]\nmembers = ["crates/*"]\nexclude = ["crates/ignored"]\n\n[workspace.lints.clippy]\nall = "warn"\n',
         encoding="utf-8",
     )
     (virt / "crates" / "core" / "Cargo.toml").write_text(

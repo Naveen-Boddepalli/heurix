@@ -11,8 +11,11 @@ from __future__ import annotations
 from pathlib import Path
 from typing import Any
 
+import pytest
 from ruamel.yaml import YAML
+from typer.testing import CliRunner
 
+from heurix.cli import app
 from heurix.detectors import analyze_repository
 from heurix.synthesizers.github_actions import GitHubActionsSynthesizer
 
@@ -31,8 +34,12 @@ def _ci(root: Path) -> dict[str, Any]:
     return YAML(typ="safe").load(rendered)
 
 
-def _runs(doc: dict[str, Any], job: str) -> list[str]:
-    return [s["run"] for s in doc["jobs"][job]["steps"] if "run" in s]
+def _runs(doc: dict[str, Any], job: str | None = None) -> list[str]:
+    """The `run` commands of `job`, or of the only job."""
+    jobs = doc["jobs"]
+    if job is None:
+        (job,) = jobs
+    return [s["run"] for s in jobs[job]["steps"] if "run" in s]
 
 
 # --- F1 · cli/cli: `go test -cover` --------------------------------------------------------------
@@ -42,6 +49,85 @@ def test_cli_go_tests_run_without_cover(tmp_path: Path):
     # With -cover, binaries the tests build print "GOCOVERDIR not set" on stderr, failing every
     # test that compares a subprocess's stderr (about 25 in cli/cli).
     root = _write(tmp_path, {"go.mod": "module github.com/cli/cli/v2\n\ngo 1.25\n", "main.go": "package main\n"})
-    runs = _runs(_ci(root), "test")
+    runs = _runs(_ci(root))
     assert "go test -v -race ./..." in runs
     assert not any("-cover" in run for run in runs)
+
+
+# --- F2 · ripgrep: clippy with `-D warnings` in a project that doesn't run clippy ----------------
+
+RIPGREP = {
+    "Cargo.toml": '[package]\nname = "ripgrep"\nversion = "14.1.1"\n\n[workspace]\nmembers = ["crates/*"]\n',
+    "Cargo.lock": "",
+    "src/main.rs": "fn main() {}\n",
+    "crates/core/Cargo.toml": '[package]\nname = "grep-core"\nversion = "0.1.0"\n',
+    "crates/core/src/lib.rs": "",
+    # ripgrep's CI runs rustfmt but never clippy.
+    ".github/workflows/ci.yml": (
+        "name: ci\non: [push]\njobs:\n  rustfmt:\n    runs-on: ubuntu-latest\n    steps:\n"
+        "      - uses: actions/checkout@v4\n      - run: cargo fmt --all --check\n"
+    ),
+}
+
+AXUM_CI = (
+    "name: CI\non: [push]\njobs:\n  check:\n    runs-on: ubuntu-latest\n    steps:\n"
+    "      - uses: actions/checkout@v4\n      - name: clippy\n"
+    "        run: cargo clippy --workspace --all-targets --all-features -- -D warnings\n"
+)
+
+
+def test_ripgrep_gets_no_clippy_step(tmp_path: Path):
+    root = _write(tmp_path / "ripgrep", RIPGREP)
+    context = analyze_repository(root)
+    assert context.get_language("rust").lint_cmd is None
+    assert any("Skipping clippy" in line for line in context.explain_log)
+    runs = _runs(_ci(root))
+    assert runs == ["cargo test --workspace --verbose"]
+
+
+def test_axum_keeps_fatal_clippy(tmp_path: Path):
+    # Axum runs clippy with `-D warnings` in its own CI, so the generated job does too.
+    root = _write(tmp_path / "axum", {**RIPGREP, ".github/workflows/lint.yml": AXUM_CI})
+    context = analyze_repository(root)
+    assert any("clippy (via .github/workflows/lint.yml)" in line for line in context.explain_log)
+    assert "cargo clippy --workspace --all-targets -- -D warnings" in _runs(_ci(root))
+
+
+@pytest.mark.parametrize(
+    "files",
+    [
+        {"clippy.toml": "msrv = '1.75'\n"},
+        {".clippy.toml": "avoid-breaking-exported-api = false\n"},
+        {"Cargo.toml": '[package]\nname = "app"\nversion = "0.1.0"\n\n[lints.clippy]\nall = "deny"\n'},
+    ],
+    ids=["clippy.toml", ".clippy.toml", "lints.clippy"],
+)
+def test_clippy_config_keeps_fatal_clippy(tmp_path: Path, files: dict[str, str]):
+    root = _write(tmp_path, {"Cargo.toml": '[package]\nname = "app"\nversion = "0.1.0"\n', "src/main.rs": "", **files})
+    assert "cargo clippy -- -D warnings" in _runs(_ci(root))
+
+
+def test_generated_clippy_step_does_not_count_as_the_project_running_clippy(tmp_path: Path):
+    # Heurix's own `Lint code (rust)` step is in ci.yml after the first generate; it mustn't turn
+    # clippy on for the second (generate must be idempotent), and re-generating removes it.
+    old = (
+        "# Synthesized deterministically by Heurix (hx)\nname: CI\non: [push]\njobs:\n  test:\n"
+        "    runs-on: ubuntu-latest\n    steps:\n      - name: Checkout repository\n"
+        "        uses: actions/checkout@v7\n      - name: Lint code (rust)\n"
+        "        run: cargo clippy -- -D warnings\n      - name: Run tests (rust)\n"
+        "        run: cargo test --verbose\n"
+    )
+    root = _write(
+        tmp_path,
+        {
+            "Cargo.toml": '[package]\nname = "app"\nversion = "0.1.0"\n',
+            "src/main.rs": "",
+            ".github/workflows/ci.yml": old,
+        },
+    )
+    assert analyze_repository(root).get_language("rust").lint_cmd is None
+    res = CliRunner().invoke(app, ["generate", "--path", str(root), "--yes", "--no-explain", "--no-k8s"])
+    assert res.exit_code == 0, res.stdout
+    assert "Lint code (rust)" in res.stdout and "removed" in res.stdout
+    doc = YAML(typ="safe").load((root / ".github/workflows/ci.yml").read_text(encoding="utf-8"))
+    assert not any("clippy" in run for run in _runs(doc))

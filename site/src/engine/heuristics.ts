@@ -860,6 +860,31 @@ function detectNode(indexer: VirtualRepoIndexer, context: ProjectContext): void 
   });
 }
 
+/**
+ * Where the project shows it keeps clippy clean (a workflow step that runs clippy, other than the
+ * `Lint code (rust)` step Heurix generates; clippy.toml / .clippy.toml; `[lints.clippy]` or
+ * `[workspace.lints.clippy]`), or null; mirrors _clippy_lint_cmd in detectors/rust_detector.py.
+ * Without one, `-D warnings` fails the job as soon as a Rust release adds lints.
+ */
+function clippySource(indexer: VirtualRepoIndexer): string | null {
+  for (const path of indexer.files) {
+    if (!path.startsWith('.github/workflows/') || !/\.ya?ml$/.test(path)) continue;
+    const steps = (indexer.readText(path) ?? '').split(/\n(?=\s*-\s)/);
+    const runsClippy = steps.some(
+      (step) =>
+        !/^\s*-?\s*name:\s*["']?Lint code \(rust\)["']?\s*$/im.test(step) &&
+        /^\s*-?\s*(?:run|uses):.*\bclippy\b/m.test(step)
+    );
+    if (runsClippy) return path;
+  }
+  const config = ['clippy.toml', '.clippy.toml'].find((name) => indexer.hasFile(name));
+  if (config) return config;
+  if (/^\s*\[(?:workspace\.)?lints\.clippy\]/m.test(indexer.readText('Cargo.toml') ?? '')) {
+    return '[lints.clippy] in Cargo.toml';
+  }
+  return null;
+}
+
 function detectRust(indexer: VirtualRepoIndexer, context: ProjectContext): void {
   if (!indexer.hasFile('Cargo.toml') && !indexer.hasFile('rust-toolchain.toml')) return;
   context.explain_log.push('Analyzing Rust ecosystem...');
@@ -892,6 +917,14 @@ function detectRust(indexer: VirtualRepoIndexer, context: ProjectContext): void 
     context.explain_log.push(`Detected Framework: ${framework}`);
   }
 
+  const clippy = clippySource(indexer);
+  context.explain_log.push(
+    clippy
+      ? `Detected Linter: clippy (via ${clippy})`
+      : "Skipping clippy: the project doesn't run it in CI and has no clippy.toml or [lints.clippy], " +
+          'so new lints in each Rust release would fail the job. Add one to enable it.'
+  );
+
   context.languages.push({
     language: 'rust',
     runtime_version: rustVersion,
@@ -900,7 +933,7 @@ function detectRust(indexer: VirtualRepoIndexer, context: ProjectContext): void 
     install_cmd: 'cargo fetch',
     build_cmd: 'cargo build --release',
     test_cmd: 'cargo test --verbose',
-    lint_cmd: 'cargo clippy -- -D warnings',
+    lint_cmd: clippy ? 'cargo clippy -- -D warnings' : null,
     working_dir: '.',
     framework,
     confidence: 0.98,

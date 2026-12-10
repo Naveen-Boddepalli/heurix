@@ -93,6 +93,9 @@ class MonorepoPackage(BaseModel):
     cache_dependency_path: str | None = None
     package_manager_spec_file: str | None = None
     matrix_versions: list[str] = Field(default_factory=list)
+    # Builds the workspace packages this one imports (`pnpm --filter "pkg^..." run build`), whose
+    # entry points are usually build output such as dist/; runs after the install step.
+    deps_build_cmd: str | None = None
     # Tested by the workspace root's job (see LanguageContext.runs_workspace) rather than a job
     # of its own. `hx check` still checks that some job covers it.
     in_root_job: bool = False

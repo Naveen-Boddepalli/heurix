@@ -94,6 +94,8 @@ class _BuildUnit:
     playwright_browsers: tuple[str, ...] = ()
     # Directory holding this crate's target/ (repo root for Cargo workspace members)
     cargo_target_root: str | None = None
+    # See MonorepoPackage.deps_build_cmd; runs from the repository root.
+    deps_build_cmd: str | None = None
 
 
 def _normalize_working_dir(raw_path: str | None) -> str:
@@ -183,6 +185,7 @@ def _collect_build_units(context: ProjectContext) -> list[_BuildUnit]:
                 e2e_cmd=pkg.e2e_cmd,
                 playwright_browsers=tuple(pkg.playwright_browsers),
                 package_manager_spec_file=pkg.package_manager_spec_file,
+                deps_build_cmd=pkg.deps_build_cmd,
             )
         )
 
@@ -840,6 +843,12 @@ def _build_runtime_setup_steps(
                     "run": cpp_install_run,
                 }
             )
+
+    if unit.deps_build_cmd:
+        deps_step: dict[str, Any] = {"name": "Build workspace dependencies", "run": unit.deps_build_cmd}
+        if unit.working_dir != ".":
+            deps_step["working-directory"] = "."
+        steps.append(deps_step)
 
     return steps
 

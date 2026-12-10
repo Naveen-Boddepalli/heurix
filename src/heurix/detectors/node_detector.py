@@ -827,6 +827,7 @@ class NodeDetector(BaseDetector):
                 )
             if is_ws_root:
                 self._shape_workspace(indexer, context, root_ctx, first_member)
+                _add_workspace_dep_builds(indexer, context, root_ctx.package_manager, node_sub_dirs, first_member)
         else:
             for idx, sub_dir in enumerate(node_sub_dirs):
                 self._analyze_node_dir(
@@ -916,6 +917,100 @@ class NodeDetector(BaseDetector):
             root_ctx.is_workspace_root = False
             context.add_explain(
                 f"Workspace root has its own {', '.join(own)} script(s): it gets a job alongside the packages"
+            )
+
+
+_DEP_FIELDS = ("dependencies", "devDependencies", "optionalDependencies")
+
+
+def _workspace_dep_build_cmd(pm: str, pkg_name: str, deps: Sequence[tuple[str, str]]) -> str | None:
+    """
+    The command that builds `deps` ((name, path) in build order) before `pkg_name` is tested,
+    run from the repository root. pnpm finds and orders them itself.
+    """
+    if not deps:
+        return None
+    if pm == "pnpm":
+        return f'pnpm --filter "{pkg_name}^..." run build'
+    if pm == "yarn":
+        return " && ".join(f"yarn workspace {name} run build" for name, _ in deps)
+    if pm == "bun":
+        return " && ".join(f"bun --cwd {path} run build" for _, path in deps)
+    return " && ".join(f"npm run build -w {path}" for _, path in deps)
+
+
+def _add_workspace_dep_builds(
+    indexer: RepoIndexer,
+    context: ProjectContext,
+    pm: str,
+    node_dirs: Sequence[str],
+    first_member: int,
+) -> None:
+    """
+    Give each package with a job of its own a step that builds the workspace packages it
+    imports, when any of them (or what they import) has a `build` script.
+
+    A workspace package's `main` / `exports` usually point at build output (Hono's adapters
+    import the root `hono`, whose exports are in `dist/`), so testing a package before its
+    workspace dependencies are built fails with "Cannot find module". pnpm resolves only
+    `workspace:` specs to workspace packages; npm, yarn and bun link any dependency whose name
+    a workspace package has.
+    """
+    manifests: dict[str, tuple[str, list[str], bool]] = {}  # name -> (path, workspace deps, has build)
+    raw: dict[str, dict[str, Any]] = {}
+    for path in [".", *node_dirs]:
+        try:
+            data = json.loads(indexer.read_text(_join(path, "package.json")) or "{}")
+        except ValueError:
+            continue
+        name = data.get("name") if isinstance(data, dict) else None
+        if isinstance(name, str) and name and name not in raw:
+            raw[name] = {"path": path, "data": data}
+    for name, entry in raw.items():
+        data = entry["data"]
+        deps: list[str] = []
+        for field in _DEP_FIELDS:
+            section = data.get(field)
+            if not isinstance(section, dict):
+                continue
+            for dep, spec in section.items():
+                if dep == name or dep not in raw or dep in deps:
+                    continue
+                if pm == "pnpm" and not str(spec).startswith("workspace:"):
+                    continue
+                deps.append(dep)
+        scripts = data.get("scripts")
+        has_build = isinstance(scripts, dict) and isinstance(scripts.get("build"), str)
+        manifests[name] = (entry["path"], deps, has_build)
+
+    by_path = {path: name for name, (path, _, _) in manifests.items()}
+
+    def build_order(name: str) -> list[str]:
+        order: list[str] = []
+        seen = {name}
+
+        def visit(dep: str) -> None:
+            if dep in seen:
+                return
+            seen.add(dep)
+            for sub in manifests[dep][1]:
+                visit(sub)
+            order.append(dep)
+
+        for dep in manifests[name][1]:
+            visit(dep)
+        return [dep for dep in order if manifests[dep][2]]
+
+    for pkg in context.monorepo_packages[first_member:]:
+        if pkg.language != "node" or pkg.in_root_job or pkg.path not in by_path:
+            continue
+        name = by_path[pkg.path]
+        deps = build_order(name)
+        pkg.deps_build_cmd = _workspace_dep_build_cmd(pm, name, [(dep, manifests[dep][0]) for dep in deps])
+        if pkg.deps_build_cmd:
+            context.add_explain(
+                f"{pkg.path} imports workspace package(s) with a build script ({', '.join(deps)}): "
+                "its job builds them first"
             )
 
 

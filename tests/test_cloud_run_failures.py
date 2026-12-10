@@ -8,6 +8,7 @@ rejects (bakerydemo) and `.env.example` placeholders copied into the build (Verc
 
 from __future__ import annotations
 
+import json
 from pathlib import Path
 from typing import Any
 
@@ -17,6 +18,7 @@ from typer.testing import CliRunner
 
 from heurix.cli import app
 from heurix.detectors import analyze_repository
+from heurix.detectors.node_detector import _workspace_dep_build_cmd
 from heurix.synthesizers.github_actions import GitHubActionsSynthesizer
 
 
@@ -131,3 +133,87 @@ def test_generated_clippy_step_does_not_count_as_the_project_running_clippy(tmp_
     assert "Lint code (rust)" in res.stdout and "removed" in res.stdout
     doc = YAML(typ="safe").load((root / ".github/workflows/ci.yml").read_text(encoding="utf-8"))
     assert not any("clippy" in run for run in _runs(doc))
+
+
+# --- F3 · Hono: workspace packages tested before the packages they import were built ----------
+
+
+def _pkg(name: str, scripts: dict[str, str], **extra: Any) -> str:
+    return json.dumps({"name": name, "version": "1.0.0", "scripts": scripts, **extra})
+
+
+HONO = {
+    "pnpm-workspace.yaml": "packages:\n  - '.'\n  - 'adapters/*'\n",
+    "pnpm-lock.yaml": "lockfileVersion: '9.0'\n",
+    # The root `hono` package's exports point at dist/, which only `build` creates.
+    "package.json": _pkg(
+        "hono", {"build": "tsx ./build/build.ts", "test": "vitest"}, exports={".": {"import": "./dist/index.js"}}
+    ),
+    "adapters/bun/package.json": _pkg("@hono/bun", {"test": "vitest"}, devDependencies={"hono": "workspace:*"}),
+    "adapters/deno/package.json": _pkg("@hono/deno", {"test": "vitest"}, devDependencies={"hono": "workspace:*"}),
+}
+
+
+def _job_for(doc: dict[str, Any], workdir: str) -> dict[str, Any]:
+    return next(
+        j for j in doc["jobs"].values() if (j.get("defaults") or {}).get("run", {}).get("working-directory") == workdir
+    )
+
+
+def test_hono_adapter_jobs_build_hono_first(tmp_path: Path):
+    doc = _ci(_write(tmp_path, HONO))
+    steps = _job_for(doc, "adapters/bun")["steps"]
+    names = [s.get("name") for s in steps]
+    build = steps[names.index("Build workspace dependencies")]
+    assert build["run"] == 'pnpm --filter "@hono/bun^..." run build'
+    assert build["working-directory"] == "."
+    assert (
+        names.index("Install dependencies")
+        < names.index("Build workspace dependencies")
+        < names.index("Run tests (node)")
+    )
+    # The root job tests `hono` itself, which imports no workspace package.
+    root = next(j for j in doc["jobs"].values() if not j.get("defaults"))
+    assert "Build workspace dependencies" not in [s.get("name") for s in root["steps"]]
+
+
+def test_pnpm_registry_dependency_is_not_built(tmp_path: Path):
+    # Without `workspace:`, pnpm installs the published package rather than linking the local one.
+    files = {**HONO, "adapters/bun/package.json": _pkg("@hono/bun", {"test": "vitest"}, devDependencies={"hono": "^4"})}
+    steps = _job_for(_ci(_write(tmp_path, files)), "adapters/bun")["steps"]
+    assert "Build workspace dependencies" not in [s.get("name") for s in steps]
+
+
+def test_npm_workspace_builds_dependencies_in_order(tmp_path: Path):
+    # app -> ui -> core; core and ui have build scripts, `utils` (no build) is skipped.
+    files = {
+        "package.json": json.dumps({"name": "root", "private": True, "workspaces": ["packages/*"]}),
+        "package-lock.json": "{}",
+        "packages/core/package.json": _pkg("@acme/core", {"build": "tsc", "test": "vitest"}),
+        "packages/utils/package.json": _pkg("@acme/utils", {"test": "vitest"}),
+        "packages/ui/package.json": _pkg(
+            "@acme/ui", {"build": "tsc", "test": "vitest"}, dependencies={"@acme/core": "*", "@acme/utils": "*"}
+        ),
+        "packages/app/package.json": _pkg("@acme/app", {"test": "vitest"}, dependencies={"@acme/ui": "^1.0.0"}),
+    }
+    doc = _ci(_write(tmp_path, files))
+    app_steps = _job_for(doc, "packages/app")["steps"]
+    build = next(s for s in app_steps if s.get("name") == "Build workspace dependencies")
+    assert build["run"] == "npm run build -w packages/core && npm run build -w packages/ui"
+    core_steps = _job_for(doc, "packages/core")["steps"]
+    assert "Build workspace dependencies" not in [s.get("name") for s in core_steps]
+
+
+@pytest.mark.parametrize(
+    ("pm", "expected"),
+    [
+        ("pnpm", 'pnpm --filter "@acme/app^..." run build'),
+        ("yarn", "yarn workspace @acme/core run build && yarn workspace @acme/ui run build"),
+        ("bun", "bun --cwd packages/core run build && bun --cwd packages/ui run build"),
+        ("npm", "npm run build -w packages/core && npm run build -w packages/ui"),
+    ],
+)
+def test_workspace_dep_build_command_per_package_manager(pm: str, expected: str):
+    deps = [("@acme/core", "packages/core"), ("@acme/ui", "packages/ui")]
+    assert _workspace_dep_build_cmd(pm, "@acme/app", deps) == expected
+    assert _workspace_dep_build_cmd(pm, "@acme/app", []) is None

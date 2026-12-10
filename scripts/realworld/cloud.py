@@ -216,14 +216,23 @@ def stage(repo: Repo, args: argparse.Namespace, version: str) -> dict[str, Any]:
         raise RuntimeError("hx generate wrote no CI workflow")
     branch = push_branch(ci.read_text(encoding="utf-8"))
 
-    git = ["git", "-C", str(dest), "-c", "core.hooksPath=/dev/null"]
-    message = f"heurix end-to-end run: {repo.slug}@{repo.sha[:12]} with {version}"
-    for step in (["init", "-q", "-b", branch], ["add", "-A"], ["commit", "-q", "--no-verify", "-m", message]):
+    sha = commit_all(dest, branch, f"heurix end-to-end run: {repo.slug}@{repo.sha[:12]} with {version}")
+    return {"dir": str(dest), "branch": branch, "commit": sha, "workflow": ci.name, "removed": removed}
+
+
+def commit_all(root: Path, branch: str, message: str) -> str:
+    """Commit every file under root as the first commit of a new repository; returns its SHA.
+
+    Files matching a .gitignore pattern are added too: upstream repos track some (redis tracks
+    deps/jemalloc/configure under an ignored /configure), and the staged copy holds only tracked
+    files plus what hx generate wrote. The user's global excludes file is ignored for the same reason.
+    """
+    git = ["git", "-C", str(root), "-c", "core.hooksPath=/dev/null", "-c", "core.excludesFile=/dev/null"]
+    for step in (["init", "-q", "-b", branch], ["add", "-A", "-f"], ["commit", "-q", "--no-verify", "-m", message]):
         r = run_cmd(git + step, timeout=600)
         if r["rc"] != 0:
             raise RuntimeError(f"git {step[0]} failed: {r['err'].strip()}")
-    sha = run_cmd([*git, "rev-parse", "HEAD"])["out"].strip()
-    return {"dir": str(dest), "branch": branch, "commit": sha, "workflow": ci.name, "removed": removed}
+    return str(run_cmd([*git, "rev-parse", "HEAD"])["out"]).strip()
 
 
 def cmd_push(args: argparse.Namespace, repos: list[Repo]) -> int:

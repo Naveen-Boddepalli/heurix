@@ -5,6 +5,7 @@ Tests for scripts/realworld/cloud.py: the parts that need no network or GitHub a
 from __future__ import annotations
 
 import importlib.util
+import subprocess
 import sys
 from pathlib import Path
 
@@ -131,3 +132,19 @@ def test_scorecard_lists_failures_and_totals():
     assert "| b/bad | failure | 0/1 | test: Run tests (cpp) | 7 | failure=1 |" in text
     assert "| c/none | no run | - | - | - | - |" in text
     assert "1/3 runs passed; 12 billed minutes" in text
+
+
+def test_commit_all_keeps_files_that_match_gitignore(tmp_path, monkeypatch):
+    for var in ("GIT_AUTHOR_NAME", "GIT_COMMITTER_NAME"):
+        monkeypatch.setenv(var, "Test")
+    for var in ("GIT_AUTHOR_EMAIL", "GIT_COMMITTER_EMAIL"):
+        monkeypatch.setenv(var, "test@example.invalid")
+    # redis tracks deps/jemalloc/configure although its .gitignore lists /configure.
+    (tmp_path / "deps").mkdir()
+    (tmp_path / "deps" / ".gitignore").write_text("/configure\n")
+    (tmp_path / "deps" / "configure").write_text("#!/bin/sh\n")
+    (tmp_path / "README").write_text("x\n")
+    sha = cloud.commit_all(tmp_path, "main", "test")
+    assert len(sha) == 40
+    files = subprocess.run(["git", "-C", str(tmp_path), "ls-files"], capture_output=True, text=True).stdout.split()
+    assert sorted(files) == ["README", "deps/.gitignore", "deps/configure"]

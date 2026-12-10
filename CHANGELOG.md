@@ -2,6 +2,13 @@
 
 All notable changes to Heurix (`hx`) are documented here.
 
+## Unreleased
+
+Upgrading: these fixes come from running the CI that Heurix 0.7.0 generated for 12 of the test repositories on GitHub Actions; 6 failed. Re-running `hx generate` updates the generated steps listed below and names each one it changes or removes.
+
+### Fixed
+- **Go tests that run built binaries failed under `-cover`.** cli/cli's tests build `gh` and compare its stderr, and with `go test -cover` those binaries print `warning: GOCOVERDIR not set` on every run, so about 25 tests failed. The test step is now `go test -v -race ./...`. Coverage is a reporting choice; add `-cover` to the step and mark it `# @heurix:preserve` to keep it.
+
 ## 0.7.0 — 2026-12-10
 
 Upgrading: these fixes come from running Heurix on 30 public repositories it had never seen. In 14 of them the generated workflow would have failed on its first run. Go projects now get a lint step only when they have a golangci-lint v2 config, and re-running `hx generate` removes the `golangci-lint v1.57` step that earlier versions added (mark it `# @heurix:preserve` to keep it). A repository whose only C/C++ files are sources with no CMake, Make, Conan or vcpkg file loses its C/C++ job. Python jobs get no test step when there are no tests to collect and no lint step for a linter the job doesn't install, and re-running `hx generate` removes such steps that earlier versions added unless you edited them or marked them `# @heurix:preserve`. A repository whose only Python files are scripts (no manifest and no tests) gets no Python job. A `pyproject.toml` with `[dependency-groups]` but no `uv.lock` or `[tool.uv]` now installs with pip instead of uv.

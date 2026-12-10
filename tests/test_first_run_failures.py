@@ -314,7 +314,7 @@ def test_old_generated_golangci_step_is_removed_without_a_config(tmp_path: Path)
     doc, out = _regenerate(_old_go_repo(tmp_path))
     assert _lint_step(_steps(doc, "test")) is None
     assert "Run golangci-lint" in out and "removed" in out
-    assert [s.get("run") for s in _steps(doc, "test")][-2:] == ["go build -v ./...", "go test -v -race -cover ./..."]
+    assert [s.get("run") for s in _steps(doc, "test")][-2:] == ["go build -v ./...", "go test -v -race ./..."]
 
 
 def test_old_generated_golangci_step_is_upgraded_with_a_v2_config(tmp_path: Path):

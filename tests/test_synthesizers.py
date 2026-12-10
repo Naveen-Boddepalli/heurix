@@ -442,7 +442,7 @@ def test_go_linter_action_integration():
                 package_manager="gomod",
                 install_cmd="go mod download",
                 build_cmd="go build -v ./...",
-                test_cmd="go test -v -race -cover ./...",
+                test_cmd="go test -v -race ./...",
                 lint_cmd="golangci-lint run",
             )
         ],

@@ -980,7 +980,7 @@ function detectGo(indexer: VirtualRepoIndexer, context: ProjectContext): void {
     package_manager: 'gomod',
     install_cmd: 'go mod download',
     build_cmd: 'go build -v ./...',
-    test_cmd: 'go test -v -race -cover ./...',
+    test_cmd: 'go test -v -race ./...',
     lint_cmd: detectGolangciLint(indexer, context),
     working_dir: '.',
     framework,

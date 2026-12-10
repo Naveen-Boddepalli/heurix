@@ -1069,7 +1069,7 @@ def test_go_work_workspace_modules(tmp_path: Path):
     assert gw.cache_dependency_path == "services/gateway/go.sum"
     assert gw.install_cmd == "go mod download"
     assert gw.build_cmd == "go build -v ./..."
-    assert gw.test_cmd == "go test -v -race -cover ./..."
+    assert gw.test_cmd == "go test -v -race ./..."
     # No golangci-lint config anywhere in the repo, so no lint step.
     assert gw.lint_cmd is None
 

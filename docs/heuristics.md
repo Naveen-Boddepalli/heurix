@@ -49,7 +49,7 @@ Heurix uses eight modular, deterministic detectors (`BaseDetector` subclasses) t
 - **Trigger signals:** `go.mod` or `*.go` files.
 - **Version pinning:** Parses the `go <version>` directive from `go.mod` (defaults to `1.22`). A `toolchain go1.27.4` line sets up that release instead, and `hx check` then accepts any version from the `go` line on, since that is the module's minimum.
 - **Frameworks:** `Gin`, `Echo`, `Fiber`.
-- **Synthesized commands:** `go mod download`, `go build -v ./...`, `go test -v -race -cover ./...` paired with `actions/setup-go@v7`.
+- **Synthesized commands:** `go mod download`, `go build -v ./...`, `go test -v -race ./...` paired with `actions/setup-go@v7`.
 - **Linting:** a lint step (`golangci/golangci-lint-action@v9` with `version: latest`) is added only when the module or a parent directory has a golangci-lint v2 config: `.golangci.yml`, `.golangci.yaml`, `.golangci.toml` or `.golangci.json` with top-level `version: "2"`. Without a config, golangci-lint's default linters usually fail a codebase that wasn't written for them. A v1-format config needs golangci-lint v1, whose last release can't type-check current Go, so it is skipped with a hint to run `golangci-lint migrate`. Re-running `hx generate` removes the `golangci-lint v1.57` step that Heurix 0.6.0 and earlier generated, unless it is marked `# @heurix:preserve` or was edited by hand.
 
 ## 5. C / C++ (`CppDetector`)

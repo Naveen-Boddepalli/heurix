@@ -1469,7 +1469,8 @@ dependencies = ["fastapi", "pytest"]
     assert e2e_only_lang is not None
     assert e2e_only_lang.unit_test_runner is None
     assert e2e_only_lang.e2e_test_runner == "playwright"
-    assert e2e_only_lang.e2e_cmd == "npx playwright test"
+    assert e2e_only_lang.test_cmd is None
+    assert e2e_only_lang.e2e_cmd == "npm test"
 
     node_mocha = tmp_path / "node_mocha"
     node_mocha.mkdir()

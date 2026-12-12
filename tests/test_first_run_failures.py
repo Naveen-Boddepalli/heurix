@@ -178,7 +178,8 @@ def test_bun_runs_the_test_script_not_the_builtin_runner(tmp_path: Path, lockfil
         tmp_path,
         {"package.json": _pkg({"test": "bunx playwright test", "build": "vite build"}), lockfile: ""},
     )
-    assert analyze_repository(root).get_language("node").test_cmd == "bun run test"
+    node = analyze_repository(root).get_language("node")
+    assert node.test_cmd is None and node.e2e_cmd == "bun run test"
     runs = [s.get("run") for s in _steps(_ci(root), "test")]
     assert "bun run test" in runs
     assert "bun test" not in runs

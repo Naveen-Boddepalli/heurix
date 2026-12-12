@@ -1297,7 +1297,12 @@ class GitHubActionsSynthesizer(BaseSynthesizer):
         e2e_units = [u for u in units if u.e2e_test_runner and u.e2e_cmd]
         has_unit_and_e2e = has_unit_runner and bool(e2e_units)
         split_e2e = getattr(context, "split_e2e_jobs", None)
-        combined_e2e = split_e2e is False
+        separate_e2e = has_unit_and_e2e and split_e2e is not False
+
+        def _combine_e2e(unit: _BuildUnit) -> bool:
+            # With no separate E2E job, a package whose only tests are its E2E suite (its `test`
+            # script runs Playwright) runs them in its own job, which then installs the browsers.
+            return split_e2e is False or (unit.language == "node" and not separate_e2e and not unit.test_cmd)
 
         jobs_vm: dict[str, dict[str, Any]] = {}
         test_job_ids: list[str] = []
@@ -1341,7 +1346,7 @@ class GitHubActionsSynthesizer(BaseSynthesizer):
                     effective_env_vars=effective_env_vars,
                     effective_test_secrets=effective_test_secrets,
                     effective_deployment_secrets=effective_deployment_secrets,
-                    include_combined_e2e=combined_e2e,
+                    include_combined_e2e=_combine_e2e(units[0]),
                     action_versions=policy.ci.action_versions,
                 )
                 test_job_ids.append("test")
@@ -1370,12 +1375,12 @@ class GitHubActionsSynthesizer(BaseSynthesizer):
                         effective_env_vars=effective_env_vars,
                         effective_test_secrets=effective_test_secrets,
                         effective_deployment_secrets=effective_deployment_secrets,
-                        include_combined_e2e=combined_e2e,
+                        include_combined_e2e=_combine_e2e(unit),
                         action_versions=policy.ci.action_versions,
                     )
                     test_job_ids.append(job_id)
 
-            if has_unit_and_e2e and split_e2e is not False:
+            if separate_e2e:
                 e2e_used_ids: set[str] = set(jobs_vm.keys())
                 for e2e_unit in e2e_units:
                     if len(e2e_units) == 1 and "test-e2e" not in e2e_used_ids:

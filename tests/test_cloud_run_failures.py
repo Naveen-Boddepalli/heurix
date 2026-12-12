@@ -217,3 +217,121 @@ def test_workspace_dep_build_command_per_package_manager(pm: str, expected: str)
     deps = [("@acme/core", "packages/core"), ("@acme/ui", "packages/ui")]
     assert _workspace_dep_build_cmd(pm, "@acme/app", deps) == expected
     assert _workspace_dep_build_cmd(pm, "@acme/app", []) is None
+
+
+# --- F4 · FastAPI template: a `test` script that runs Playwright, in the unit-test job -----------
+
+FASTAPI_FRONTEND = {
+    "package.json": json.dumps({"name": "frontend", "private": True}),
+    "bun.lock": "",
+    "playwright.config.ts": "export default { projects: [{ name: 'chromium' }] }\n",
+    "tests/login.spec.ts": "",
+}
+
+
+def _fastapi_frontend(scripts: dict[str, str]) -> dict[str, str]:
+    pkg = {"name": "frontend", "scripts": scripts, "devDependencies": {"@playwright/test": "^1.50.0"}}
+    return {**FASTAPI_FRONTEND, "package.json": json.dumps(pkg)}
+
+
+def test_fastapi_template_playwright_test_script_runs_only_in_the_e2e_job(tmp_path: Path):
+    root = _write(tmp_path, _fastapi_frontend({"build": "vite build", "test": "bunx playwright test"}))
+    context = analyze_repository(root)
+    node = context.get_language("node")
+    assert node.test_cmd is None
+    assert node.e2e_cmd == "bun run test"
+    assert any("runs playwright: it runs in the E2E job" in line for line in context.explain_log)
+    doc = _ci(root)
+    unit = [s.get("name") for s in doc["jobs"]["test"]["steps"]] if "test" in doc["jobs"] else []
+    assert "Run tests (node)" not in unit
+    e2e = [
+        job for job in doc["jobs"].values() if any(s.get("name") == "Install Playwright browsers" for s in job["steps"])
+    ]
+    assert len(e2e) == 1
+    assert "bun run test" in [s.get("run") for s in e2e[0]["steps"]]
+
+
+def test_named_e2e_script_wins_over_the_test_script(tmp_path: Path):
+    scripts = {"test": "playwright test", "test:e2e": "playwright test --project=chromium"}
+    node = analyze_repository(_write(tmp_path, _fastapi_frontend(scripts))).get_language("node")
+    assert (node.test_cmd, node.e2e_cmd) == (None, "bun run test:e2e")
+
+
+def test_mixed_test_script_keeps_its_unit_tests(tmp_path: Path):
+    scripts = {"test": "vitest run && playwright test", "test:e2e": "playwright test"}
+    doc = _ci(_write(tmp_path, _fastapi_frontend(scripts)))
+    runs = [step.get("run") for job in doc["jobs"].values() for step in job["steps"]]
+    assert runs.count("bun run test") == 1
+    assert "bun run test:e2e" not in runs
+
+
+def test_unit_test_script_stays_in_the_unit_job(tmp_path: Path):
+    scripts = {"test": "vitest run", "test:e2e": "playwright test"}
+    node = analyze_repository(_write(tmp_path, _fastapi_frontend(scripts))).get_language("node")
+    assert (node.test_cmd, node.e2e_cmd) == ("bun run test", "bun run test:e2e")
+
+
+@pytest.mark.parametrize("named_script", [False, True])
+def test_regenerating_drops_the_old_playwright_unit_step(tmp_path: Path, named_script: bool):
+    old = (
+        "# Synthesized deterministically by Heurix (hx)\nname: CI\non: [push]\njobs:\n  test:\n"
+        "    runs-on: ubuntu-latest\n    steps:\n      - name: Checkout repository\n"
+        "        uses: actions/checkout@v7\n      - name: Set up Bun\n        uses: oven-sh/setup-bun@v2\n"
+        "      - name: Install dependencies\n        run: bun install --frozen-lockfile\n"
+        "      - name: Build (node)\n        run: bun run build\n"
+        "      - name: Run tests (node)\n        run: bun run test\n"
+    )
+    scripts = {"build": "vite build", "test": "bunx playwright test"}
+    if named_script:
+        scripts["test:e2e"] = "playwright test --project=chromium"
+    files = {
+        **_fastapi_frontend(scripts),
+        ".github/workflows/ci.yml": old,
+    }
+    root = _write(tmp_path, files)
+    res = CliRunner().invoke(app, ["generate", "--path", str(root), "--yes", "--no-explain", "--no-k8s"])
+    assert res.exit_code == 0, res.stdout
+    doc = YAML(typ="safe").load((root / ".github/workflows/ci.yml").read_text(encoding="utf-8"))
+    assert "Run tests (node)" not in [s.get("name") for s in doc["jobs"]["test"]["steps"]]
+    runs = _runs(doc, "test")
+    if named_script:
+        assert "bun run test" not in runs and "bun run test:e2e" in runs
+        assert "Run tests (node)" in res.stdout and "removed" in res.stdout
+    else:
+        # The merger matches by command and renames this step in place.
+        assert runs.count("bun run test") == 1
+        assert "Install Playwright browsers" in [s["name"] for s in doc["jobs"]["test"]["steps"]]
+
+
+def test_env_placeholders_are_explained_without_discarding_real_defaults(tmp_path: Path):
+    root = _write(
+        tmp_path,
+        {
+            ".env.example": (
+                "STORE=[your-shop].myshopify.com\nTEAM=<team>\nACCOUNT=your-account\n"
+                "REGION=CHANGE_ME\nOWNER=xxx\nPORT=8080\nHOST=[::1]\nAPI_TOKEN=CHANGE_ME\n"
+            )
+        },
+    )
+    context = analyze_repository(root)
+    assert context.env_vars == {"PORT": "8080", "HOST": "[::1]"}
+    assert "API_TOKEN" in context.test_secrets
+    assert any("Skipped placeholder for STORE" in line for line in context.explain_log)
+
+
+def test_keep_node_test_when_no_browser_suite_replaces_it(tmp_path: Path):
+    old = (
+        "# Synthesized deterministically by Heurix (hx)\nname: CI\non: [push]\njobs:\n  test:\n"
+        "    runs-on: ubuntu-latest\n    steps:\n      - name: Checkout repository\n"
+        "        uses: actions/checkout@v7\n      - name: Run tests (node)\n        run: npm test\n"
+    )
+    root = _write(
+        tmp_path,
+        {
+            "package.json": '{"name":"app","scripts":{"build":"vite build"}}',
+            ".github/workflows/ci.yml": old,
+        },
+    )
+    result = CliRunner().invoke(app, ["generate", "--path", str(root), "--yes", "--no-k8s"])
+    assert result.exit_code == 0
+    assert "run: npm test" in (root / ".github/workflows/ci.yml").read_text()

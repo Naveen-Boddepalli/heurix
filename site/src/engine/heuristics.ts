@@ -1229,6 +1229,8 @@ function detectEnv(indexer: VirtualRepoIndexer, context: ProjectContext): void {
       const isSensitive = SENSITIVE_KEYWORDS.some((kw) => key.toUpperCase().includes(kw));
       if (isSensitive) {
         foundSecrets.add(key);
+      } else if (/^(?:your[-_]|change[-_]?me$|x{3,}$)|\[[a-z][\w-]*\]|<[a-z][\w-]*>/i.test(val)) {
+        context.explain_log.push("Skipped placeholder for " + key + " in " + ef);
       } else {
         context.env_vars[key] = val;
       }
@@ -1893,7 +1895,7 @@ function synthesizeKubernetes(context: ProjectContext, policy: HeurixPolicy): Re
       `    app: ${appName}`,
       'type: Opaque',
       'stringData:',
-      ...[...podSecrets].sort().map((k) => `  ${k}: "CHANGE_ME"`),
+      ...[...podSecrets].sort().map((k) => `  ${k}: CHANGE_ME`),
       '',
     ].join('\n');
   }

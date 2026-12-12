@@ -2290,6 +2290,8 @@ def test_kubernetes_hardened_security_context_and_secret_wiring():
     # Secret manifest verification
     sec_doc = yaml_parser.load(manifests["k8s/secret.yaml"])
     assert sec_doc["kind"] == "Secret"
+    assert "  DATABASE_PASSWORD: CHANGE_ME\n" in manifests["k8s/secret.yaml"]
+    assert sec_doc["stringData"]["DATABASE_PASSWORD"] == "CHANGE_ME"
     assert "DATABASE_PASSWORD" in sec_doc["stringData"]
     assert "API_KEY" in sec_doc["stringData"]
 

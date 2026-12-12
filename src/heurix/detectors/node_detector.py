@@ -295,6 +295,13 @@ def _detect_node_unit_runner(
     return None
 
 
+# package.json scripts that run the E2E suite, most specific first.
+_E2E_SCRIPT_KEYS = {
+    "playwright": ("test:e2e", "e2e", "test:playwright", "playwright"),
+    "cypress": ("test:e2e", "e2e", "test:cypress", "cypress"),
+}
+
+
 def _detect_node_e2e_runner(
     indexer: RepoIndexer,
     base_dir: str,
@@ -322,17 +329,15 @@ def _detect_node_e2e_runner(
 
     if has_playwright:
         e2e_runner = "playwright"
-        priority_keys = ("test:e2e", "e2e", "test:playwright", "playwright")
         default_subcmd = "playwright test"
     elif has_cypress:
         e2e_runner = "cypress"
-        priority_keys = ("test:e2e", "e2e", "test:cypress", "cypress")
         default_subcmd = "cypress run"
     else:
         return None, None
 
     e2e_cmd: str | None = None
-    for key in priority_keys:
+    for key in _E2E_SCRIPT_KEYS[e2e_runner]:
         val = scripts.get(key)
         if isinstance(val, str) and val.strip():
             e2e_cmd = f"{package_manager} run {key}"
@@ -703,6 +708,25 @@ class NodeDetector(BaseDetector):
         e2e_test_runner, e2e_cmd = _detect_node_e2e_runner(indexer, base_dir, deps, scripts, package_manager)
         if e2e_test_runner:
             context.add_explain(f"Detected E2E Test Runner{scope_label}: {e2e_test_runner} ({e2e_cmd})")
+        test_script = scripts.get("test")
+        if (
+            test_cmd
+            and e2e_test_runner
+            and e2e_cmd
+            and isinstance(test_script, str)
+            and re.search(rf"(?:^|\s){e2e_test_runner}\s+(?:test|run)\b", test_script.lower())
+        ):
+            # The `test` script runs the E2E suite (FastAPI template: `bunx playwright test`). The
+            # unit-test job has no browsers, so the E2E job runs it instead.
+            if any(op in test_script for op in ("&&", "||", ";", "|")) or not any(
+                isinstance(scripts.get(key), str) and scripts[key].strip() for key in _E2E_SCRIPT_KEYS[e2e_test_runner]
+            ):
+                e2e_cmd = test_cmd
+            context.add_explain(
+                f"The test script{scope_label} runs {e2e_test_runner}: it runs in the E2E job, which "
+                "sets up browsers, instead of the unit-test step"
+            )
+            test_cmd = None
         playwright_browsers = (
             _detect_playwright_browsers(indexer, base_dir, scripts, e2e_cmd) if e2e_test_runner == "playwright" else []
         )

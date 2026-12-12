@@ -465,11 +465,12 @@ def _reconcile_action_ref(existing_uses: Any, new_uses: Any, keep_existing: bool
 _RETIRED_GOLANGCI_STEP = ("run golangci-lint", "golangci/golangci-lint-action", "v1.57")
 
 
-# Steps Heurix 0.6.0 and earlier generated even when they had nothing to run: a Python test step
+# Steps earlier Heurix versions generated that fail or have nothing to run: a Python test step
 # with no tests to collect (pytest and, since Python 3.12, unittest exit with status 5), a linter
 # the job never installed, an E2E step with no E2E tests, the release build in a Cargo
-# workspace's job, and clippy with `-D warnings` in a project that doesn't run clippy. When the
-# regenerated job has no such step, an unedited old one is dropped: (step name, `run` pattern, reason).
+# workspace's job, clippy with `-D warnings` in a project that doesn't run clippy, and a Node test
+# step whose script runs Playwright or Cypress (the E2E job runs it). When the regenerated job has
+# no such step, an unedited old one is dropped: (step name, `run` pattern, reason).
 _PY_PREFIX = r"(?:(?:uv run(?: --with pytest)?|poetry run|pipenv run) )?"
 _RETIRED_RUN_STEPS: tuple[tuple[str, re.Pattern[str], str], ...] = (
     (
@@ -486,6 +487,11 @@ _RETIRED_RUN_STEPS: tuple[tuple[str, re.Pattern[str], str], ...] = (
         "run e2e tests (playwright)",
         re.compile(rf"^{_PY_PREFIX}python -m pytest (?:tests/e2e|e2e|-k e2e)$"),
         "no Python end-to-end tests for it to collect",
+    ),
+    (
+        "run tests (node)",
+        re.compile(r"^(?:npm|pnpm|yarn) test$|^bun run test$"),
+        "the package's test script runs its end-to-end tests, which the E2E job runs with browsers set up",
     ),
     (
         "lint code (rust)",
@@ -948,6 +954,13 @@ class SmartMerger:
         retired_ids = set(renamed.values()) | removed
         sources = {job_id: (job_id if job_id in existing_jobs else renamed.get(job_id)) for job_id in new_jobs}
 
+        browser_dirs = {
+            _job_working_dir(job)
+            for job in new_jobs.values()
+            if isinstance(job, dict)
+            for step in job.get("steps") or []
+            if _normalize_step_name(step) in {"run e2e tests (playwright)", "run e2e tests (cypress)"}
+        }
         merged_jobs = CommentedMap()
         for job_id in self._job_order(existing_jobs, new_jobs, sources, retired_ids):
             source_id = sources.get(job_id) if job_id in new_jobs else None
@@ -956,7 +969,11 @@ class SmartMerger:
             elif source_id is not None:
                 # Update the generated job (or the job it was generated as before a rename)
                 merged_jobs[job_id] = self._merge_job(
-                    existing_jobs[source_id], new_jobs[job_id], raw_existing, job_id=str(job_id)
+                    existing_jobs[source_id],
+                    new_jobs[job_id],
+                    raw_existing,
+                    job_id=str(job_id),
+                    browser_tests=_job_working_dir(new_jobs[job_id]) in browser_dirs,
                 )
             else:
                 merged_jobs[job_id] = new_jobs[job_id]
@@ -1637,7 +1654,9 @@ class SmartMerger:
                 self.replaced.append(f"{path}.{key}: removed ({_brief(value)})")
         return merged if merged else None
 
-    def _merge_job(self, existing_job: Any, new_job: Any, raw_existing: str, job_id: str = "") -> Any:
+    def _merge_job(
+        self, existing_job: Any, new_job: Any, raw_existing: str, job_id: str = "", *, browser_tests: bool = False
+    ) -> Any:
         if not isinstance(existing_job, dict) or not isinstance(new_job, dict):
             return new_job
 
@@ -1755,6 +1774,8 @@ class SmartMerger:
         def _append_existing(ex_idx: int) -> None:
             step = existing_steps[ex_idx]
             reason = None if ex_idx in ex_to_new or ex_preserved[ex_idx] else _retired_generated_step_reason(step)
+            if reason and _normalize_step_name(step) == "run tests (node)" and not browser_tests:
+                reason = None
             if reason:
                 self.retired.append(f"jobs.{job_id}.steps['{step.get('name')}']: removed ({reason})")
                 return

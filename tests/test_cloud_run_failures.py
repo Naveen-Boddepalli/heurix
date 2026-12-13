@@ -9,6 +9,7 @@ rejects (bakerydemo) and `.env.example` placeholders copied into the build (Verc
 from __future__ import annotations
 
 import json
+import re
 from pathlib import Path
 from typing import Any
 
@@ -17,6 +18,7 @@ from ruamel.yaml import YAML
 from typer.testing import CliRunner
 
 from heurix.cli import app
+from heurix.core.yamlstyle import prefer_double_quotes
 from heurix.detectors import analyze_repository
 from heurix.detectors.node_detector import _workspace_dep_build_cmd
 from heurix.synthesizers.github_actions import GitHubActionsSynthesizer
@@ -335,3 +337,91 @@ def test_keep_node_test_when_no_browser_suite_replaces_it(tmp_path: Path):
     result = CliRunner().invoke(app, ["generate", "--path", str(root), "--yes", "--no-k8s"])
     assert result.exit_code == 0
     assert "run: npm test" in (root / ".github/workflows/ci.yml").read_text()
+
+
+# --- F5 · Vercel Commerce / bakerydemo: generated YAML the repository's Prettier rejects ---------
+
+COMMERCE = {
+    # No Prettier config, so Prettier prefers double quotes; `test` runs `prettier --check .`.
+    "package.json": json.dumps(
+        {
+            "private": True,
+            "scripts": {"build": "next build", "test": "prettier --check --ignore-unknown ."},
+            "devDependencies": {"prettier": "3.5.0", "next": "15.3.0"},
+        }
+    ),
+    # pnpm/action-setup gets `version: '9'` from the lockfile version.
+    "pnpm-lock.yaml": 'lockfileVersion: "9.0"\n',
+}
+
+
+def _single_quoted(text: str) -> list[str]:
+    return [line for line in text.splitlines() if re.search(r":\s+'[^']*'\s*$|^\s*-\s+'[^']*'\s*$", line)]
+
+
+def _generated(root: Path) -> dict[str, str]:
+    res = CliRunner().invoke(app, ["generate", "--path", str(root), "--yes", "--no-explain", "--no-k8s"])
+    assert res.exit_code == 0, res.stdout
+    return {p: (root / p).read_text(encoding="utf-8") for p in (".github/workflows/ci.yml", ".github/dependabot.yml")}
+
+
+def test_commerce_generated_yaml_uses_prettiers_double_quotes(tmp_path: Path):
+    root = _write(tmp_path / "commerce", COMMERCE)
+    context = analyze_repository(root)
+    assert context.yaml_double_quotes == "package.json"
+    files = _generated(root)
+    ci = files[".github/workflows/ci.yml"]
+    assert "version: '9'" not in ci and 'version: "9"' in ci
+    for text in files.values():
+        assert _single_quoted(text) == []
+    # Expressions keep their own quotes, as Prettier does.
+    assert "${{ github.event_name == 'pull_request' }}" in ci
+    # A second run changes nothing.
+    assert _generated(root) == files
+
+
+@pytest.mark.parametrize(
+    ("files", "expected"),
+    [
+        ({".prettierrc": '{"singleQuote": true, "semi": true}'}, None),  # bakerydemo
+        ({".prettierrc.yaml": "singleQuote: false\n"}, ".prettierrc.yaml"),
+        ({".prettierrc": "{}"}, ".prettierrc"),
+        ({"prettier.config.mjs": "export default { singleQuote: true };\n"}, None),
+        ({"prettier.config.js": "module.exports = { semi: false };\n"}, None),  # can't tell
+        ({".prettierrc.json": '{"overrides": [{"files": "*.yml", "options": {"singleQuote": true}}]}'}, None),
+        ({".prettierrc.toml": "singleQuote = false\n"}, ".prettierrc.toml"),
+    ],
+    ids=["single", "yaml-false", "empty", "js-single", "js-unknown", "yaml-override", "toml"],
+)
+def test_prettier_quote_preference(tmp_path: Path, files: dict[str, str], expected: str | None):
+    assert analyze_repository(_write(tmp_path, files)).yaml_double_quotes == expected
+
+
+def test_no_prettier_keeps_single_quotes(tmp_path: Path):
+    pkg = json.loads(COMMERCE["package.json"])
+    del pkg["devDependencies"]["prettier"]
+    root = _write(tmp_path, {**COMMERCE, "package.json": json.dumps(pkg)})
+    assert analyze_repository(root).yaml_double_quotes is None
+    assert "version: '9'" in _generated(root)[".github/workflows/ci.yml"]
+
+
+def test_merge_converts_only_heurix_lines(tmp_path: Path):
+    own = (
+        "name: CI\non: [push]\njobs:\n  release:\n    runs-on: ubuntu-latest\n    steps:\n"
+        "      - uses: actions/checkout@v4\n      - run: echo hi\n        env:\n          MINE: 'kept'\n"
+    )
+    root = _write(tmp_path, {**COMMERCE, ".github/workflows/ci.yml": own})
+    ci = _generated(root)[".github/workflows/ci.yml"]
+    assert "MINE: 'kept'" in ci
+    assert 'version: "9"' in ci
+
+
+def test_prefer_double_quotes_leaves_block_scalars_and_escapes():
+    src = (
+        "a: '3.12'  # pinned\nb: [main, 'x']\nc: 'it''s'\nd: 'say \"hi\"'\n'on': x\n"
+        "run: |\n  echo 'hi'\n  k: 'v'\ne: '${{ secrets.X }}'\n"
+    )
+    assert prefer_double_quotes(src) == (
+        'a: "3.12"  # pinned\nb: [main, "x"]\nc: \'it\'\'s\'\nd: \'say "hi"\'\n"on": x\n'
+        "run: |\n  echo 'hi'\n  k: 'v'\ne: \"${{ secrets.X }}\"\n"
+    )

@@ -134,6 +134,9 @@ class ProjectContext(BaseModel):
     # Why Kubernetes manifests aren't generated without an explicit [kubernetes] policy: the
     # repository has its own, or several app images that one Deployment can't describe.
     k8s_skip_reason: str | None = None
+    # The Prettier config (or package.json) that makes Prettier prefer double quotes in YAML: the
+    # files Heurix writes then quote as `"3.12"` instead of `'3.12'`, so `prettier --check` passes.
+    yaml_double_quotes: str | None = None
 
     def sync_required_secrets(self) -> None:
         """Synchronize test_secrets and deployment_secrets into required_secrets without duplicates."""

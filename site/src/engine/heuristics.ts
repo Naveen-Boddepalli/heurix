@@ -1903,6 +1903,81 @@ function synthesizeKubernetes(context: ProjectContext, policy: HeurixPolicy): Re
   return k8sOutputs;
 }
 
+/**
+ * The Prettier config (or package.json) that makes Prettier prefer double quotes in YAML, or null
+ * when the repository doesn't use Prettier, sets `singleQuote: true`, or the config can't be read;
+ * mirrors core/yamlstyle.py (without `overrides`). Prettier would otherwise rewrite the generated
+ * `'3.12'` as `"3.12"`, failing a `prettier --check .` step.
+ */
+function prettierDoubleQuotes(indexer: VirtualRepoIndexer): string | null {
+  const configs = [
+    '.prettierrc',
+    '.prettierrc.json',
+    '.prettierrc.yaml',
+    '.prettierrc.yml',
+    '.prettierrc.toml',
+    ...['.prettierrc', 'prettier.config'].flatMap((stem) =>
+      ['js', 'cjs', 'mjs', 'ts', 'cts', 'mts'].map((ext) => `${stem}.${ext}`)
+    ),
+  ];
+  for (const path of configs) {
+    if (!indexer.hasFile(path)) continue;
+    const text = indexer.readText(path) ?? '';
+    const values = [...text.matchAll(/\b"?singleQuote"?\s*[:=]\s*(true|false)\b/g)].map((m) => m[1]);
+    if (values.includes('true')) return null;
+    const isCode = /\.(?:[cm]?[jt]s)$/.test(path);
+    return isCode && values.length === 0 ? null : path;
+  }
+  let pkg: Record<string, unknown> = {};
+  try {
+    pkg = JSON.parse(indexer.readText('package.json') ?? '{}') as Record<string, unknown>;
+  } catch {
+    return null;
+  }
+  if ('prettier' in pkg) {
+    const config = pkg.prettier;
+    if (typeof config !== 'object' || config === null) return null;
+    return (config as { singleQuote?: unknown }).singleQuote === true ? null : 'package.json';
+  }
+  const deps = {
+    ...((pkg.dependencies as Record<string, string>) ?? {}),
+    ...((pkg.devDependencies as Record<string, string>) ?? {}),
+  };
+  return 'prettier' in deps ? 'package.json' : null;
+}
+
+/** Single-quoted YAML scalars as Prettier rewrites them when it prefers double quotes. */
+function preferDoubleQuotes(text: string): string {
+  const blockHeader = /^(\s*)(?:-\s+)*(?:[^#'"\s][^#]*?:\s+|-\s*)?[|>][-+0-9]*\s*(?:#.*)?$/;
+  const quotedValue = /^(\s*(?:-\s+)*(?:[^\s#'"[{][^#'"]*?:\s+)?)'([^'"\\]*)'(\s*(?:\s#.*)?)$/;
+  const quotedKey = /^(\s*(?:-\s+)*)'([^'"\\:]*)'(:(?:\s.*)?)$/;
+  const flowValue = /^(\s*(?:-\s+)*(?:[^\s#'"[{][^#'"]*?:\s+)?)(\[[^\]#]*\])(\s*(?:\s#.*)?)$/;
+  let blockIndent: number | null = null;
+  return text
+    .split('\n')
+    .map((line) => {
+      const indent = line.length - line.trimStart().length;
+      if (blockIndent !== null) {
+        if (!line.trim() || indent > blockIndent) return line;
+        blockIndent = null;
+      }
+      if (line.trimStart().startsWith('#')) return line;
+      if (blockHeader.test(line)) {
+        blockIndent = indent;
+        return line;
+      }
+      let out = line.replace(quotedKey, '$1"$2"$3');
+      if (quotedValue.test(out)) return out.replace(quotedValue, '$1"$2"$3');
+      const flow = flowValue.exec(out);
+      if (flow) {
+        const items = flow[2].replace(/(?<=[[,])(\s*)'([^'"\\]*)'(?=\s*[,\]])/g, '$1"$2"');
+        out = `${flow[1]}${items}${flow[3]}`;
+      }
+      return out;
+    })
+    .join('\n');
+}
+
 export function runHeurixScan(repoName: string, files: VirtualFile[]): ScanResult {
   const start = performance.now();
   const indexer = new VirtualRepoIndexer(files);
@@ -1969,6 +2044,12 @@ export function runHeurixScan(repoName: string, files: VirtualFile[]): ScanResul
   }
 
   Object.assign(synthesized, synthesizeKubernetes(context, policy));
+
+  const prettierConfig = prettierDoubleQuotes(indexer);
+  if (prettierConfig) {
+    context.explain_log.push(`Prettier prefers double quotes here (${prettierConfig}), so generated YAML uses them`);
+    for (const path of Object.keys(synthesized)) synthesized[path] = preferDoubleQuotes(synthesized[path]);
+  }
 
   const durationMs = Math.max(0.2, Number((performance.now() - start).toFixed(2)));
   return { context, policy, synthesized, durationMs };

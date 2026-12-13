@@ -7,6 +7,7 @@ from __future__ import annotations
 from heurix.core.context import ProjectContext
 from heurix.core.paths import existing_variant
 from heurix.core.policy import HeurixPolicy
+from heurix.core.yamlstyle import prefer_double_quotes
 from heurix.synthesizers.base import BaseSynthesizer
 from heurix.synthesizers.github_actions import GitHubActionsSynthesizer
 from heurix.synthesizers.kubernetes import KubernetesSynthesizer
@@ -46,6 +47,8 @@ def synthesize_all(
         if workflow_name and CI_WORKFLOW in files:
             files[f".github/workflows/{workflow_name}"] = files.pop(CI_WORKFLOW)
         results.update(files)
+    if context.yaml_double_quotes:
+        results = {path: prefer_double_quotes(content) for path, content in results.items()}
     if context.repo_root:
         results = {existing_variant(context.repo_root, path): content for path, content in results.items()}
     return results

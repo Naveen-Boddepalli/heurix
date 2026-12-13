@@ -48,6 +48,9 @@ class LanguageContext(BaseModel):
     # package.json declaring an exact `packageManager` (e.g. "pnpm@9.12.0"), if any
     package_manager_spec_file: str | None = None
     is_workspace_root: bool | None = None
+    # Runtimes the package's scripts call that its package manager doesn't set up, as runtime ->
+    # version file ("" for none): Hono's bun adapter runs `bun test` from a pnpm workspace.
+    extra_runtimes: dict[str, str] = Field(default_factory=dict)
     # True when this root's commands run every workspace member (`cargo test --workspace`,
     # `pnpm -r test`): CI gets one job here, and the members marked `in_root_job` get none.
     runs_workspace: bool = False
@@ -93,6 +96,7 @@ class MonorepoPackage(BaseModel):
     cache_dependency_path: str | None = None
     package_manager_spec_file: str | None = None
     matrix_versions: list[str] = Field(default_factory=list)
+    extra_runtimes: dict[str, str] = Field(default_factory=dict)  # see LanguageContext
     # Builds the workspace packages this one imports (`pnpm --filter "pkg^..." run build`), whose
     # entry points are usually build output such as dist/; runs after the install step.
     deps_build_cmd: str | None = None

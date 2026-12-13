@@ -31,6 +31,7 @@ ACTION_VERSIONS: dict[str, str] = {
     "pnpm/action-setup": "v6",
     "actions/setup-node": "v7",
     "oven-sh/setup-bun": "v2",
+    "denoland/setup-deno": "v2",
     "dtolnay/rust-toolchain": "stable",
     "Swatinem/rust-cache": "v2",
     "actions/setup-go": "v7",
@@ -96,6 +97,8 @@ class _BuildUnit:
     cargo_target_root: str | None = None
     # See MonorepoPackage.deps_build_cmd; runs from the repository root.
     deps_build_cmd: str | None = None
+    # See LanguageContext.extra_runtimes: (runtime, version file or "").
+    extra_runtimes: tuple[tuple[str, str], ...] = ()
 
 
 def _normalize_working_dir(raw_path: str | None) -> str:
@@ -186,6 +189,7 @@ def _collect_build_units(context: ProjectContext) -> list[_BuildUnit]:
                 playwright_browsers=tuple(pkg.playwright_browsers),
                 package_manager_spec_file=pkg.package_manager_spec_file,
                 deps_build_cmd=pkg.deps_build_cmd,
+                extra_runtimes=tuple(pkg.extra_runtimes.items()),
             )
         )
 
@@ -226,6 +230,7 @@ def _collect_build_units(context: ProjectContext) -> list[_BuildUnit]:
                 e2e_cmd=lang.e2e_cmd,
                 playwright_browsers=tuple(lang.playwright_browsers),
                 package_manager_spec_file=lang.package_manager_spec_file,
+                extra_runtimes=tuple(lang.extra_runtimes.items()),
             )
         )
 
@@ -843,6 +848,14 @@ def _build_runtime_setup_steps(
                     "run": cpp_install_run,
                 }
             )
+
+    for runtime, version_file in unit.extra_runtimes:
+        if runtime == "bun":
+            bun_with = {"bun-version-file": version_file} if version_file else {"bun-version": "latest"}
+            steps.append(_action("Set up Bun", "oven-sh/setup-bun", bun_with))
+        elif runtime == "deno":
+            deno_with = {"deno-version-file": version_file} if version_file else {"deno-version": "v2.x"}
+            steps.append(_action("Set up Deno", "denoland/setup-deno", deno_with))
 
     if unit.deps_build_cmd:
         deps_step: dict[str, Any] = {"name": "Build workspace dependencies", "run": unit.deps_build_cmd}

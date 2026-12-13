@@ -206,6 +206,43 @@ def test_npm_workspace_builds_dependencies_in_order(tmp_path: Path):
     assert "Build workspace dependencies" not in [s.get("name") for s in core_steps]
 
 
+def test_hono_bun_adapter_sets_up_bun(tmp_path: Path):
+    # Second cloud run: the adapters found `hono`, but adapters/bun's test script is
+    # `tsc -p tsconfig.json && bun test`, and the pnpm job had no Bun ("bun: not found").
+    files = {
+        **HONO,
+        ".tool-versions": "pnpm 10.0.0\nbun  1.2.19\ndeno 2.4.5\n",
+        "adapters/bun/package.json": _pkg(
+            "@hono/bun", {"test": "tsc -p tsconfig.json && bun test"}, devDependencies={"hono": "workspace:*"}
+        ),
+    }
+    doc = _ci(_write(tmp_path, files))
+    steps = _job_for(doc, "adapters/bun")["steps"]
+    bun = next(s for s in steps if s.get("name") == "Set up Bun")
+    assert bun["uses"].startswith("oven-sh/setup-bun@")
+    assert bun["with"] == {"bun-version-file": ".tool-versions"}
+    names = [s.get("name") for s in steps]
+    assert names.index("Set up Bun") < names.index("Run tests (node)")
+    # The deno adapter's scripts don't call deno, so it gets neither.
+    deno_names = [s.get("name") for s in _job_for(doc, "adapters/deno")["steps"]]
+    assert "Set up Bun" not in deno_names and "Set up Deno" not in deno_names
+
+
+@pytest.mark.parametrize(
+    ("script", "expected"),
+    [
+        ("tsc && bun test", ["bun"]),
+        ("bunx vitest", ["bun"]),
+        ("NODE_ENV=test deno test -A", ["deno"]),
+        ("node scripts/bun-check.js && vitest", []),
+        ("vitest --reporter=bun", []),
+    ],
+)
+def test_script_runtime_detection(tmp_path: Path, script: str, expected: list[str]):
+    root = _write(tmp_path, {"package.json": _pkg("app", {"test": script}), "package-lock.json": "{}"})
+    assert list(analyze_repository(root).get_language("node").extra_runtimes) == expected
+
+
 @pytest.mark.parametrize(
     ("pm", "expected"),
     [

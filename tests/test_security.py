@@ -300,6 +300,68 @@ def test_check_sarif_report(tmp_path: Path):
     assert by_rule["drift"]["locations"][0]["physicalLocation"]["region"] == {"startLine": 1}
 
 
+def test_check_markdown_report(tmp_path: Path):
+    repo = _hardened_repo(tmp_path)
+    runner = CliRunner()
+    clean = runner.invoke(app, ["check", "--path", str(repo), "--security", "--format", "markdown"])
+    assert clean.exit_code == 0
+    assert clean.stdout == (
+        "### Heurix check\n\n"
+        "✅ No drift: the CI/CD configuration matches the repository, and no security issues were found.\n"
+    )
+
+    (repo / ".github/workflows/ci.yml").unlink()
+    _workflow(
+        repo,
+        "on: issues\npermissions: {}\njobs:\n  a:\n    runs-on: x\n    steps:\n"
+        "      - uses: o/a@v1\n      - run: echo ${{ github.event.issue.title }} @maintainers <img>\n",
+        "triage.yml",
+    )
+    result = runner.invoke(app, ["check", "--path", str(repo), "--security", "--format", "markdown"])
+
+    assert result.exit_code == 1
+    out = result.stdout
+    assert out.startswith("### Heurix check\n\n**3 finding(s)**: 1 error(s), 2 warning(s).")
+    assert "#### Drift (1)" in out and "Run `hx fix`" in out
+    assert "#### Security (2)" in out
+    assert "- 🔴 **.github/workflows/triage.yml:8**:" in out and "`template-injection`" in out
+    assert "o/a@v1" in out  # an @ inside a ref isn't a mention
+    assert "Heurix (hx)" not in out  # only the report goes to stdout
+
+
+def test_check_markdown_report_says_when_drift_checks_were_skipped(tmp_path: Path):
+    (tmp_path / "README.md").write_text("# Notes\n", encoding="utf-8")
+    runner = CliRunner()
+
+    result = runner.invoke(app, ["check", "--path", str(tmp_path), "--format", "markdown"])
+
+    assert result.exit_code == 0
+    assert result.stdout == (
+        "### Heurix check\n\n"
+        "Drift checks skipped: No language manifests, test files or Dockerfiles detected in repository.\n"
+    )
+    assert "No drift" not in result.stdout
+
+    _workflow(tmp_path, "on: push\npermissions: {}\njobs:\n  a:\n    runs-on: x\n    steps:\n      - run: echo\n")
+    clean = runner.invoke(app, ["check", "--path", str(tmp_path), "--security", "--format", "markdown"])
+    assert clean.exit_code == 0
+    assert clean.stdout.endswith("in repository.\n\n✅ No security issues found.\n")
+
+    _workflow(tmp_path, "on: push\njobs:\n  a:\n    runs-on: x\n    steps:\n      - uses: o/a@v1\n", "x.yml")
+    found = runner.invoke(app, ["check", "--path", str(tmp_path), "--security", "--format", "markdown"])
+    assert found.exit_code == 1
+    assert "Drift checks skipped:" in found.stdout
+    assert "#### Security (2)" in found.stdout and "#### Drift" not in found.stdout
+
+
+def test_markdown_escapes_repository_text():
+    from heurix.ui.report import _md
+
+    assert _md("ping @org/team and <b>x</b> | [link](u)") == (
+        "ping @\u200borg/team and \\<b\\>x\\</b\\> \\| \\[link\\](u)"
+    )
+
+
 def test_check_rejects_unknown_formats(tmp_path: Path):
     result = CliRunner().invoke(app, ["check", "--path", str(tmp_path), "--format", "xml"])
 

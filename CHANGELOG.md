@@ -6,6 +6,11 @@ All notable changes to Heurix (`hx`) are documented here.
 
 Upgrading: these fixes come from running the CI that Heurix 0.7.0 generated for 12 of the test repositories on GitHub Actions; 6 failed. Re-running `hx generate` updates the generated steps listed below and names each one it changes or removes.
 
+### Added
+- **The GitHub Action can comment on pull requests and open pull requests that fix drift.** `comment: true` posts the `hx check` report on a pull request and updates that one comment on later pushes. `fix-pr: true` runs `hx fix` on push, schedule or `workflow_dispatch` events and opens or updates a pull request from `heurix/fix`, and closes it once the drift is gone. GitHub's built-in `GITHUB_TOKEN` can't push changes to `.github/workflows/`, so pass a token with the Workflows permission as `token`. When a push is refused, the step says which permission is missing and the job summary shows the diff. Findings now fail the action's last step instead of the check step, so the comment and pull request come first.
+- **`hx fix`** writes the changes `hx check` reports as drift without prompts. Unlike `hx generate`, it writes Kubernetes manifests only when `.heurix.toml` asks for them, as `hx check` does.
+- **`hx check --format markdown`** prints the report as Markdown for pull request comments and job summaries.
+
 ### Fixed
 - **Full-stack FastAPI tests** now build Vite assets in the Python job when the application serves them. For projects with a matching Compose browser service, the Ubuntu Playwright job starts the backend and mail service and waits for readiness.
 - **Cloud comparisons** can follow a single push with `--manifest`. The harness records the selected commit IDs alongside results and collects colored failure logs without terminal controls.

@@ -30,6 +30,7 @@ from heurix.core.policy import (
 from heurix.core.policy import (
     normalize_string_list as _normalize_string_list,
 )
+from heurix.core.yamlstyle import prettier_double_quotes
 from heurix.detectors.base import BaseDetector
 from heurix.detectors.cloud_detector import CloudDetector
 from heurix.detectors.cpp_detector import CppDetector
@@ -273,6 +274,11 @@ def analyze_repository(root_dir: str | Path) -> ProjectContext:
             f"Renovate handles dependency updates ({context.renovate_config}), so dependabot.yml is left out"
         )
     context.unsupported_markers = _unsupported_markers(root_path)
+    context.yaml_double_quotes = prettier_double_quotes(indexer)
+    if context.yaml_double_quotes:
+        context.add_explain(
+            f"Prettier prefers double quotes here ({context.yaml_double_quotes}), so generated YAML uses them"
+        )
     context.k8s_skip_reason = _k8s_skip_reason(indexer, context)
     if context.k8s_skip_reason:
         context.add_explain(

@@ -295,6 +295,43 @@ def _detect_node_unit_runner(
     return None
 
 
+# `bun test`, `bunx tsc`, `deno test` as a command of a script (at its start or after `&&`, `;`,
+# `|` and env assignments), not a path such as `scripts/bun-check.js`.
+_RUNTIME_CMD_RE = re.compile(r"(?:^|&&|\|\||[;|(])\s*(?:[A-Za-z_][A-Za-z0-9_]*=\S*\s+)*(bunx?|deno)(?=\s|$)")
+
+
+def _script_runtimes(
+    indexer: RepoIndexer, base_dir: str, pkg_data: dict[str, Any], package_manager: str, scripts: Sequence[str]
+) -> dict[str, str]:
+    """
+    Runtimes the scripts the job runs call (`bun`, `deno`) that its package manager doesn't set
+    up, with the version file their setup action reads ("" for none).
+    """
+    found: dict[str, str] = {}
+    for script in scripts:
+        for match in _RUNTIME_CMD_RE.finditer(script):
+            runtime = "bun" if match[1] in ("bun", "bunx") else "deno"
+            if runtime == package_manager or runtime in found:
+                continue
+            if runtime == "bun":
+                found[runtime] = _package_manager_spec_file(indexer, base_dir, pkg_data, "bun") or ""
+            else:
+                found[runtime] = next(
+                    (
+                        path
+                        for directory in dict.fromkeys((base_dir, "."))
+                        for path in (_join(directory, ".dvmrc"), _join(directory, ".tool-versions"))
+                        if indexer.has_file(path)
+                        and (
+                            path.endswith(".dvmrc")
+                            or re.search(r"^deno\s+\S", indexer.read_text(path) or "", re.MULTILINE)
+                        )
+                    ),
+                    "",
+                )
+    return found
+
+
 # package.json scripts that run the E2E suite, most specific first.
 _E2E_SCRIPT_KEYS = {
     "playwright": ("test:e2e", "e2e", "test:playwright", "playwright"),
@@ -730,6 +767,15 @@ class NodeDetector(BaseDetector):
         playwright_browsers = (
             _detect_playwright_browsers(indexer, base_dir, scripts, e2e_cmd) if e2e_test_runner == "playwright" else []
         )
+        run_scripts = [
+            scripts[kind]
+            for kind, cmd in (("test", test_cmd), ("build", build_cmd), ("lint", lint_cmd))
+            if cmd and isinstance(scripts.get(kind), str)
+        ]
+        extra_runtimes = _script_runtimes(indexer, base_dir, pkg_data, package_manager, run_scripts)
+        for runtime, version_file in extra_runtimes.items():
+            via = f" (version from {version_file})" if version_file else ""
+            context.add_explain(f"Scripts{scope_label} call {runtime}: the job sets it up{via}")
         if playwright_browsers:
             context.add_explain(f"Detected Playwright browsers{scope_label}: {', '.join(playwright_browsers)}")
 
@@ -754,6 +800,7 @@ class NodeDetector(BaseDetector):
             cache_dependency_path=cache_dependency_path,
             package_manager_spec_file=package_manager_spec_file,
             is_workspace_root=is_workspace_root,
+            extra_runtimes=extra_runtimes,
         )
 
         if add_language_ctx:
@@ -782,6 +829,7 @@ class NodeDetector(BaseDetector):
                     cache_dependency_path=cache_dependency_path,
                     package_manager_spec_file=package_manager_spec_file,
                     matrix_versions=list(matrix_versions),
+                    extra_runtimes=dict(extra_runtimes),
                 )
             )
 

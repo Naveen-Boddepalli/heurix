@@ -23,6 +23,7 @@ from heurix.core.policy import HeurixPolicy
 from heurix.core.security import RULES as SECURITY_RULES
 from heurix.core.security import audit_workflows
 from heurix.core.validator import PreflightValidator
+from heurix.core.yamlstyle import prefer_double_quotes
 from heurix.detectors import analyze_repository
 from heurix.synthesizers import synthesize_all
 from heurix.ui.console import (
@@ -296,6 +297,9 @@ def _run_generate(
             merger.locked_action_refs = lock.locked_refs(rel_path) if lock and lock.covers(rel_path) else None
             try:
                 merged_content = merger.merge_yaml(existing_content, new_content) if non_destructive else new_content
+                if context.yaml_double_quotes:
+                    # The merger writes changed values in ruamel's single quotes.
+                    merged_content = prefer_double_quotes(merged_content, frozenset(existing_content.split("\n")))
             except YamlSyntaxError as e:
                 console.print(
                     Panel.fit(

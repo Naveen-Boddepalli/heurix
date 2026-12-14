@@ -19,6 +19,20 @@ Heurix uses eight modular, deterministic detectors (`BaseDetector` subclasses) t
 - **Upgrading:** re-running `hx generate` removes the test, lint and E2E steps that Heurix 0.6.0 and earlier generated when the regenerated job has none, as long as they are unedited and not marked `# @heurix:preserve`.
 - **Backing services inferred:** `psycopg2` / `asyncpg` / `postgresql` / `pgvector` → `postgres:16-alpine` (port 5432); `redis` / `aioredis` / `celery` → `redis:7-alpine` (port 6379).
 
+### FastAPI with a Bun and Vite frontend
+
+For a uv backend that serves `backend/app/frontend`, Heurix checks whether the Bun package in
+`frontend/` writes its Vite build to that directory. The Python job installs and builds the UI
+in its own checkout before importing the application. When the project defines a Compose backend
+and database and provides `backend/scripts/prestart.sh`, the job runs that script before pytest.
+Both steps use the job's PostgreSQL connection or the explicit `[ci.env]` override.
+
+For an Ubuntu browser job, Heurix looks for a health-checked backend in `compose.yml` and a
+Playwright build in `compose.override.yml` that sets `PLAYWRIGHT_BASE_URL` and depends on
+`backend` and `mailpit`. With the matching Bun test script, Dockerfile and prestart script,
+CI builds the images, initializes the database, waits for services, runs the browser suite in
+the Playwright container and brings the stack down even after a failed test.
+
 ## 2. Node.js / TypeScript (`NodeDetector`)
 
 - **Trigger signals:** `package.json`, `.nvmrc`, `.node-version`, `pnpm-lock.yaml`, `yarn.lock`, `bun.lockb`.
@@ -32,9 +46,11 @@ Heurix uses eight modular, deterministic detectors (`BaseDetector` subclasses) t
 - **Monorepo topology:** Detects `pnpm-workspace.yaml`, `turbo.json`, `nx.json`, or `package.json` `workspaces`, enumerating sub-packages and adding path triggers.
   - **Which packages get a job.** A package with no `test`, `build` or `lint` script gets none, and neither does a private package under a fixture or demo directory (`__tests__`, `__fixtures__`, `fixtures`, `test`, `tests`, `e2e`, `playground`) or anything under `node_modules/`.
   - **Up to 15 packages:** a job per package. The root gets a job too when it has `test`, `build` or `lint` scripts of its own (a library at the root of its workspace, as in Hono); root scripts that run the packages (`turbo`, `nx run-many`, `lerna run`, `pnpm -r`, `--filter`, `npm --workspaces` / `-w`, `yarn workspaces foreach`, `yarn workspace <name>`, `bun --filter`) are left out of it, because each package already has a job.
+  - **Workspace dependencies:** a package's job first builds the workspace packages it imports that have a `build` script (and what they import), since their entry points are usually build output such as `dist/`. With pnpm, only `workspace:` dependencies count, and the step runs `pnpm --filter "<package>^..." run build`; npm, yarn and Bun link any dependency a workspace package is named after, and build them in dependency order with `npm run build -w <path>`, `yarn workspace <name> run build` or `bun --cwd <path> run build`. The step runs from the repository root, after the install step.
+  - **Other runtimes in scripts:** when a package's `test`, `build` or `lint` script runs `bun`, `bunx` or `deno` (Hono's bun adapter: `tsc && bun test`) and the package manager is something else, its job sets that runtime up with `oven-sh/setup-bun` or `denoland/setup-deno`, reading the version from `packageManager`, `.bun-version`, `.dvmrc` or `.tool-versions` (otherwise the latest Bun, or Deno `v2.x`).
   - **More than 15 packages:** one root job. With pnpm it runs `pnpm -r --if-present run test` (and `build`, `lint`), with npm `npm run test --workspaces --if-present`; `--include-workspace-root` is added when the root has its own script for that step. Yarn and Bun have no such flag, so their workspaces get one job only when the root scripts already run the packages (`turbo run test`), and a job per package otherwise. A package with E2E tests keeps its own job.
   - **Dependabot:** packages that share the root lockfile get one `npm` entry at `/`, which updates the whole workspace.
-- **Frameworks, test runners & services:** `Next.js`, `Express`, `NestJS`, `Vite`, `Nuxt`; `vitest`, `jest`, `playwright` (the generated job installs only the browsers named by `browserName`, `channel`, `devices[...]` or `chromium/firefox/webkit.launch` in `playwright.config.*` or the files the E2E script runs, ignoring commented-out projects, or every browser when none is named); infers `postgres` (from `pg`, `prisma`, `typeorm`), `redis` (from `ioredis`, `redis`, `bullmq`), and `mongodb` (from `mongoose`, `mongodb`).
+- **Frameworks, test runners & services:** `Next.js`, `Express`, `NestJS`, `Vite`, `Nuxt`; `vitest`, `jest`, `playwright` (the generated job installs only the browsers named by `browserName`, `channel`, `devices[...]` or `chromium/firefox/webkit.launch` in `playwright.config.*` or the files the E2E script runs, ignoring commented-out projects, or every browser when none is named); a `test` script that runs Playwright or Cypress (`bunx playwright test`) runs once, where the browsers are installed: in the E2E job when there is one (a `test:e2e` / `e2e` script takes precedence unless the `test` script chains other commands), otherwise as E2E steps in the package's own job; infers `postgres` (from `pg`, `prisma`, `typeorm`), `redis` (from `ioredis`, `redis`, `bullmq`), and `mongodb` (from `mongoose`, `mongodb`).
 
 ## 3. Rust (`RustDetector`)
 
@@ -42,14 +58,15 @@ Heurix uses eight modular, deterministic detectors (`BaseDetector` subclasses) t
 - **Version pinning:** Extracts `toolchain.channel` from `rust-toolchain.toml` or `rust-toolchain` (defaults to `stable`).
 - **Frameworks:** `Actix-Web`, `Axum`, `Rocket`.
 - **Synthesized commands:** `cargo fetch`, `cargo clippy -- -D warnings`, `cargo build --release`, `cargo test --verbose` paired with `dtolnay/rust-toolchain@stable` and `Swatinem/rust-cache@v2`.
-- **Cargo workspaces:** a root `Cargo.toml` with `[workspace]` gets one job at the root running `cargo clippy --workspace --all-targets -- -D warnings` and `cargo test --workspace --verbose`, instead of a job per crate that compiles the shared dependencies again each time. There is no release build, since `cargo test` already compiles the code. Dependabot gets one `cargo` entry at `/`. The toolchain comes from the root; a member's own `rust-toolchain` file doesn't apply when Cargo runs from the root.
+- **Clippy:** the clippy step is added only when the project shows it keeps clippy clean: a step in one of its workflows runs clippy (Heurix's own `Lint code (rust)` step doesn't count), or it has a `clippy.toml` / `.clippy.toml` or a `[lints.clippy]` / `[workspace.lints.clippy]` table in `Cargo.toml`. Otherwise there is no clippy step, since each Rust release adds lints that would fail `-D warnings` in code nobody has run clippy on; the reasoning log says so.
+- **Cargo workspaces:** a root `Cargo.toml` with `[workspace]` gets one job at the root running `cargo clippy --workspace --all-targets -- -D warnings` (when clippy is enforced, as above) and `cargo test --workspace --verbose`, instead of a job per crate that compiles the shared dependencies again each time. There is no release build, since `cargo test` already compiles the code. Dependabot gets one `cargo` entry at `/`. The toolchain comes from the root; a member's own `rust-toolchain` file doesn't apply when Cargo runs from the root.
 
 ## 4. Go (`GoDetector`)
 
 - **Trigger signals:** `go.mod` or `*.go` files.
 - **Version pinning:** Parses the `go <version>` directive from `go.mod` (defaults to `1.22`). A `toolchain go1.27.4` line sets up that release instead, and `hx check` then accepts any version from the `go` line on, since that is the module's minimum.
 - **Frameworks:** `Gin`, `Echo`, `Fiber`.
-- **Synthesized commands:** `go mod download`, `go build -v ./...`, `go test -v -race -cover ./...` paired with `actions/setup-go@v7`.
+- **Synthesized commands:** `go mod download`, `go build -v ./...`, `go test -v -race ./...` paired with `actions/setup-go@v7`.
 - **Linting:** a lint step (`golangci/golangci-lint-action@v9` with `version: latest`) is added only when the module or a parent directory has a golangci-lint v2 config: `.golangci.yml`, `.golangci.yaml`, `.golangci.toml` or `.golangci.json` with top-level `version: "2"`. Without a config, golangci-lint's default linters usually fail a codebase that wasn't written for them. A v1-format config needs golangci-lint v1, whose last release can't type-check current Go, so it is skipped with a hint to run `golangci-lint migrate`. Re-running `hx generate` removes the `golangci-lint v1.57` step that Heurix 0.6.0 and earlier generated, unless it is marked `# @heurix:preserve` or was edited by hand.
 
 ## 5. C / C++ (`CppDetector`)
@@ -71,7 +88,7 @@ Heurix uses eight modular, deterministic detectors (`BaseDetector` subclasses) t
 ## 7. Environment & Secrets (`EnvDetector`)
 
 - **Trigger signals:** `.env.example`, `.env.template`, `.env.sample`, `.env.dist`, `.env.local.example`.
-- **Classification:** Variable keys containing `SECRET`, `PASSWORD`, `TOKEN`, `KEY`, `AUTH`, `PRIVATE`, `CREDENTIAL`, or `CERT` are wired to `${{ secrets.<KEY> }}` and referenced in Kubernetes `secretRef`. Non-sensitive defaults are populated into `env:` and Kubernetes `configMapRef`.
+- **Classification:** Variable keys containing `SECRET`, `PASSWORD`, `TOKEN`, `KEY`, `AUTH`, `PRIVATE`, `CREDENTIAL`, or `CERT` are wired to `${{ secrets.<KEY> }}` and referenced in Kubernetes `secretRef`. Non-sensitive defaults are populated into `env:` and Kubernetes `configMapRef`. Values that are placeholders rather than defaults (`[your-shop].myshopify.com`, `<team>`, `your-account`, `CHANGE_ME`, `xxx`) are skipped, and the reasoning log names each skipped key; set real values in `[ci.env]`.
 - **Where the env goes:** the build and test steps (and E2E steps) of each job get the same `env:`, because builds such as `next build` read the same variables as the tests. Deployment credentials (`VERCEL_*`, `FIREBASE_*`, `AWS_*`, `DOCKER_*`) go only to deploy jobs.
 
 ## 8. Cloud Deployment Targets (`CloudDetector`)

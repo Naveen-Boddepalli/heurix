@@ -168,7 +168,8 @@ def test_cargo_workspace_gets_one_job(tmp_path: Path, root_manifest: str):
     jobs, dependabot = _generate(tmp_path)
     runs = _runs(_only_job(jobs))
     assert "cargo test --workspace --verbose" in runs
-    assert "cargo clippy --workspace --all-targets -- -D warnings" in runs
+    # Neither runs clippy itself (F2, ripgrep), so there's no clippy step.
+    assert not any("clippy" in r for r in runs)
     assert not any("--release" in r for r in runs)
     assert _workdir(_only_job(jobs)) == "."
     assert [u for u in _updates(dependabot) if u[0] == "cargo"] == [("cargo", "/")]
@@ -311,7 +312,7 @@ def test_regenerating_replaces_per_crate_jobs(tmp_path: Path):
     assert "Build (rust)']: removed" in out
     jobs = YAML(typ="safe").load((tmp_path / ".github" / "workflows" / "ci.yml").read_text(encoding="utf-8"))["jobs"]
     runs = _runs(_only_job(jobs))
-    assert runs == ["cargo clippy --workspace --all-targets -- -D warnings", "cargo test --workspace --verbose"]
+    assert runs == ["cargo test --workspace --verbose"]
     assert _check_findings(tmp_path) == []
 
 

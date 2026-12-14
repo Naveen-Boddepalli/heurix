@@ -4,9 +4,13 @@ Environment Variables and Secrets Discovery Detector.
 
 from __future__ import annotations
 
+import re
+
 from heurix.core.context import ProjectContext
 from heurix.core.indexer import RepoIndexer
 from heurix.detectors.base import BaseDetector
+
+_PLACEHOLDER = re.compile(r"^(?:your[-_]|change[-_]?me$|x{3,}$)|\[[a-z][\w-]*\]|<[a-z][\w-]*>", re.IGNORECASE)
 
 SENSITIVE_KEYWORDS = [
     "SECRET",
@@ -81,6 +85,8 @@ class EnvDetector(BaseDetector):
                     is_sensitive = any(sk in key_upper for sk in SENSITIVE_KEYWORDS) or "SERVICE_ACCOUNT" in key_upper
                     if is_sensitive:
                         found_secrets.add(key)
+                    elif _PLACEHOLDER.search(val):
+                        context.add_explain(f"Skipped placeholder for {key} in {ef}")
                     else:
                         context.env_vars[key] = val
 

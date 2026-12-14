@@ -56,6 +56,23 @@ make realworld ARGS="--baseline ~/.cache/heurix-realworld/results/<earlier run>"
 
 Run it before a release and when you change detection or merging. Compare with a run from `main` to see what your change fixed or broke. A scheduled workflow (`realworld.yml`) also runs it every week.
 
+`make realworld` only reads the generated workflows. To see them run, `scripts/realworld/cloud.py` pushes the CI that `hx generate` writes for the repos in `scripts/realworld/cloud.txt` to private scratch repositories on your GitHub account (`hx-e2e-<owner>-<repo>`, one commit each, the upstream's other workflows removed) and lets Actions run it. This creates repositories and uses your Actions minutes, so it asks first; `--dry-run` only stages the commits.
+
+```bash
+python scripts/realworld/cloud.py push --dry-run   # stage locally, nothing on GitHub
+python scripts/realworld/cloud.py push             # create or force-push the scratch repos
+python scripts/realworld/cloud.py status
+python scripts/realworld/cloud.py collect          # job results, failed steps, log tails, scorecard
+python scripts/realworld/cloud.py archive          # when you're done
+```
+
+Each push prints the path to a manifest containing the scratch commit IDs for that batch.
+Pass it to both `status --manifest <path>` and `collect --manifest <path>` to keep later retries
+out of the comparison. Without that option, both commands use the latest shared state.
+The results directory includes a copy of the selected manifest. For workflows that filter
+pushes by path and include `.github/workflows/**`, the scratch copy gets a unique YAML
+comment so a repeat run changes the workflow file.
+
 ## Docs and the website
 
 Guides live in `docs/`, and the site (docs reader and in-browser playground) is in `site/`:

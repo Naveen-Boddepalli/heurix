@@ -442,7 +442,7 @@ def test_go_linter_action_integration():
                 package_manager="gomod",
                 install_cmd="go mod download",
                 build_cmd="go build -v ./...",
-                test_cmd="go test -v -race -cover ./...",
+                test_cmd="go test -v -race ./...",
                 lint_cmd="golangci-lint run",
             )
         ],
@@ -2290,6 +2290,8 @@ def test_kubernetes_hardened_security_context_and_secret_wiring():
     # Secret manifest verification
     sec_doc = yaml_parser.load(manifests["k8s/secret.yaml"])
     assert sec_doc["kind"] == "Secret"
+    assert "  DATABASE_PASSWORD: CHANGE_ME\n" in manifests["k8s/secret.yaml"]
+    assert sec_doc["stringData"]["DATABASE_PASSWORD"] == "CHANGE_ME"
     assert "DATABASE_PASSWORD" in sec_doc["stringData"]
     assert "API_KEY" in sec_doc["stringData"]
 

@@ -927,7 +927,7 @@ def test_rust_workspace_members_and_exclude(tmp_path: Path):
     (virt / "rust-toolchain.toml").write_text('[toolchain]\nchannel = "1.79.0"\n', encoding="utf-8")
     (virt / "Cargo.lock").write_text("", encoding="utf-8")
     (virt / "Cargo.toml").write_text(
-        '[workspace]\nmembers = ["crates/*"]\nexclude = ["crates/ignored"]\n',
+        '[workspace]\nmembers = ["crates/*"]\nexclude = ["crates/ignored"]\n\n[workspace.lints.clippy]\nall = "warn"\n',
         encoding="utf-8",
     )
     (virt / "crates" / "core" / "Cargo.toml").write_text(
@@ -1069,7 +1069,7 @@ def test_go_work_workspace_modules(tmp_path: Path):
     assert gw.cache_dependency_path == "services/gateway/go.sum"
     assert gw.install_cmd == "go mod download"
     assert gw.build_cmd == "go build -v ./..."
-    assert gw.test_cmd == "go test -v -race -cover ./..."
+    assert gw.test_cmd == "go test -v -race ./..."
     # No golangci-lint config anywhere in the repo, so no lint step.
     assert gw.lint_cmd is None
 
@@ -1469,7 +1469,8 @@ dependencies = ["fastapi", "pytest"]
     assert e2e_only_lang is not None
     assert e2e_only_lang.unit_test_runner is None
     assert e2e_only_lang.e2e_test_runner == "playwright"
-    assert e2e_only_lang.e2e_cmd == "npx playwright test"
+    assert e2e_only_lang.test_cmd is None
+    assert e2e_only_lang.e2e_cmd == "npm test"
 
     node_mocha = tmp_path / "node_mocha"
     node_mocha.mkdir()

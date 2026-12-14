@@ -48,6 +48,9 @@ class LanguageContext(BaseModel):
     # package.json declaring an exact `packageManager` (e.g. "pnpm@9.12.0"), if any
     package_manager_spec_file: str | None = None
     is_workspace_root: bool | None = None
+    # Runtimes the package's scripts call that its package manager doesn't set up, as runtime ->
+    # version file ("" for none): Hono's bun adapter runs `bun test` from a pnpm workspace.
+    extra_runtimes: dict[str, str] = Field(default_factory=dict)
     # True when this root's commands run every workspace member (`cargo test --workspace`,
     # `pnpm -r test`): CI gets one job here, and the members marked `in_root_job` get none.
     runs_workspace: bool = False
@@ -93,6 +96,10 @@ class MonorepoPackage(BaseModel):
     cache_dependency_path: str | None = None
     package_manager_spec_file: str | None = None
     matrix_versions: list[str] = Field(default_factory=list)
+    extra_runtimes: dict[str, str] = Field(default_factory=dict)  # see LanguageContext
+    # Builds the workspace packages this one imports (`pnpm --filter "pkg^..." run build`), whose
+    # entry points are usually build output such as dist/; runs after the install step.
+    deps_build_cmd: str | None = None
     # Tested by the workspace root's job (see LanguageContext.runs_workspace) rather than a job
     # of its own. `hx check` still checks that some job covers it.
     in_root_job: bool = False
@@ -119,6 +126,9 @@ class ProjectContext(BaseModel):
     confidence: float = 1.0
     runner: str = "ubuntu-latest"
     matrix_os: list[str] = Field(default_factory=list)
+    build_frontend_for_backend: bool = False
+    backend_prestart: bool = False
+    compose_playwright: bool = False
     split_e2e_jobs: bool | None = None
     policy_config: dict[str, Any] = Field(default_factory=dict)
     # True when the root Cargo.toml declares [workspace]: members share ./target
@@ -131,6 +141,9 @@ class ProjectContext(BaseModel):
     # Why Kubernetes manifests aren't generated without an explicit [kubernetes] policy: the
     # repository has its own, or several app images that one Deployment can't describe.
     k8s_skip_reason: str | None = None
+    # The Prettier config (or package.json) that makes Prettier prefer double quotes in YAML: the
+    # files Heurix writes then quote as `"3.12"` instead of `'3.12'`, so `prettier --check` passes.
+    yaml_double_quotes: str | None = None
 
     def sync_required_secrets(self) -> None:
         """Synchronize test_secrets and deployment_secrets into required_secrets without duplicates."""

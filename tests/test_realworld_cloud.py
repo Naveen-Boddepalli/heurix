@@ -148,3 +148,65 @@ def test_commit_all_keeps_files_that_match_gitignore(tmp_path, monkeypatch):
     assert len(sha) == 40
     files = subprocess.run(["git", "-C", str(tmp_path), "ls-files"], capture_output=True, text=True).stdout.split()
     assert sorted(files) == ["README", "deps/.gitignore", "deps/configure"]
+
+
+def test_manifest_pins_status_and_collect_to_one_batch(tmp_path, monkeypatch):
+    repo = cloud.read_repos(cloud.DEFAULT_REPOS)[0]
+    manifest = tmp_path / "run.json"
+    entry = {"repo": "owner/scratch", "commit": SHA, "slug": repo.slug, "sha": repo.sha}
+    cloud.save_state(manifest, {repo.name: entry})
+    cloud.save_state(tmp_path / "cloud/state.json", {repo.name: {**entry, "commit": "b" * 40}})
+    observed = []
+    monkeypatch.setattr(cloud, "latest_run", lambda e: observed.append(e["commit"]))
+    monkeypatch.setattr(cloud, "upstream_ci", lambda r: "none")
+    for cmd in ("status", "collect"):
+        assert cloud.main([cmd, "--cache", str(tmp_path), "--manifest", str(manifest)]) == 0
+    assert observed == [SHA, SHA]
+    with pytest.raises(SystemExit):
+        cloud.main(["archive", "--manifest", str(manifest)])
+
+
+def test_colored_job_logs_are_retried_and_sanitized(monkeypatch):
+    def fake_run(cmd):
+        if "--allow-escape-sequences" not in cmd:
+            return {"rc": 1, "err": "pass --allow-escape-sequences"}
+        return {"rc": 0, "out": "\x1b[31mbun: not found\x1b[0m\n"}
+
+    monkeypatch.setattr(cloud, "run_cmd", fake_run)
+    assert cloud.failed_log_tail("owner/repo", 123) == "bun: not found"
+
+
+def test_push_creates_a_separate_manifest_for_each_batch(tmp_path, monkeypatch):
+    repo = cloud.read_cloud_list(cloud.DEFAULT_LIST, cloud.read_repos(cloud.DEFAULT_REPOS))[0]
+    commits = iter([SHA, "b" * 40])
+    monkeypatch.setattr(cloud, "gh", lambda *args: "owner")
+    monkeypatch.setattr(cloud, "run_cmd", lambda *args, **kwargs: {"rc": 0, "out": "0.7.0"})
+    monkeypatch.setattr(cloud, "stage", lambda *args: {"dir": str(tmp_path), "commit": next(commits), "branch": "main"})
+    for _ in range(2):
+        assert cloud.main(["push", "--yes", "--cache", str(tmp_path), "--hx", "hx", "--only", repo.slug]) == 0
+    manifests = (tmp_path / "cloud/manifests").glob("*.json")
+    assert {cloud.load_state(p)[repo.name]["commit"] for p in manifests} == {SHA, "b" * 40}
+
+
+def test_staging_triggers_filtered_workflow_without_changing_jobs(tmp_path, monkeypatch):
+    source = tmp_path / "source"
+    source.mkdir()
+    workflow = "on:\n  push:\n    paths: ['.github/workflows/**']\njobs: {test: {runs-on: ubuntu-latest}}\n"
+    repo = cloud.Repo("example/app", SHA)
+
+    def generate(cmd, **kwargs):
+        target = Path(cmd[-1]) / ".github/workflows/ci.yml"
+        target.parent.mkdir(parents=True)
+        target.write_text(workflow)
+        return {"rc": 0}
+
+    monkeypatch.setattr(cloud, "ensure_clone", lambda *args: source)
+    monkeypatch.setattr(cloud, "run_cmd", generate)
+    monkeypatch.setattr(cloud, "commit_all", lambda *args: SHA)
+    args = cloud.argparse.Namespace(cache=tmp_path, hx="hx", timeout=10)
+    copies = []
+    for _ in range(2):
+        result = cloud.stage(repo, args, "test")
+        copies.append((Path(result["dir"]) / ".github/workflows/ci.yml").read_text())
+    assert copies[0] != copies[1]
+    assert all(cloud.YAML(typ="safe").load(s) == cloud.YAML(typ="safe").load(workflow) for s in copies)

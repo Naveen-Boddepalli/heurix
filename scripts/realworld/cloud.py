@@ -17,6 +17,7 @@ one is force-pushed), on the branch the workflow's push trigger names.
 
 Pushing creates repositories on the signed-in GitHub account and uses its Actions minutes, so it
 asks first unless given ``--yes``. Use ``--dry-run`` to stage the commits without touching GitHub.
+Pass the printed ``--manifest`` path to status or collect to follow one push.
 State lives in ``<cache>/cloud/state.json``; ``collect`` writes ``<cache>/cloud/results/<time>/``.
 """
 
@@ -25,12 +26,14 @@ from __future__ import annotations
 import argparse
 import json
 import math
+import re
 import shutil
 import sys
 import time
 from datetime import datetime
 from pathlib import Path
 from typing import Any
+from uuid import uuid4
 
 from ruamel.yaml import YAML
 
@@ -182,7 +185,13 @@ def load_state(path: Path) -> dict[str, Any]:
 
 def save_state(path: Path, state: dict[str, Any]) -> None:
     path.parent.mkdir(parents=True, exist_ok=True)
-    path.write_text(json.dumps(state, indent=1, sort_keys=True) + "\n", encoding="utf-8")
+    # Readers should see only complete snapshots while a batch is being pushed.
+    tmp = path.with_name(f".{path.name}.{uuid4().hex}.tmp")
+    try:
+        tmp.write_text(json.dumps(state, indent=1, sort_keys=True) + "\n", encoding="utf-8")
+        tmp.replace(path)
+    finally:
+        tmp.unlink(missing_ok=True)
 
 
 # ---------------------------------------------------------------------------------------------
@@ -214,7 +223,12 @@ def stage(repo: Repo, args: argparse.Namespace, version: str) -> dict[str, Any]:
     ci, removed = keep_only_ci(dest)
     if ci is None:
         raise RuntimeError("hx generate wrote no CI workflow")
-    branch = push_branch(ci.read_text(encoding="utf-8"))
+    workflow = ci.read_text(encoding="utf-8")
+    branch = push_branch(workflow)
+    # An orphan push with no matching changed paths can leave CI untriggered.
+    # Change only a comment in the scratch copy, never the generated jobs.
+    if "    paths:" in workflow and ".github/workflows/**" in workflow:
+        ci.write_text(workflow.rstrip("\n") + f"\n# Scratch comparison {uuid4().hex}\n", encoding="utf-8")
 
     sha = commit_all(dest, branch, f"heurix end-to-end run: {repo.slug}@{repo.sha[:12]} with {version}")
     return {"dir": str(dest), "branch": branch, "commit": sha, "workflow": ci.name, "removed": removed}
@@ -246,6 +260,10 @@ def cmd_push(args: argparse.Namespace, repos: list[Repo]) -> int:
             print("Nothing pushed.")
             return 1
     state = load_state(args.state)
+    batch: dict[str, Any] = {}
+    manifest = args.state.parent / "manifests" / f"{time.strftime('%Y%m%d-%H%M%S')}-{uuid4().hex[:8]}.json"
+    if not args.dry_run:
+        print(f"Use --manifest {manifest} with status and collect to follow only these commits.")
     failures = 0
     for repo in repos:
         try:
@@ -305,6 +323,8 @@ def cmd_push(args: argparse.Namespace, repos: list[Repo]) -> int:
             "hx": version,
             "pushed_at": time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime()),
         }
+        batch[repo.name] = state[repo.name]
+        save_state(manifest, batch)
         save_state(args.state, state)
         print(f"  {repo.slug}: pushed {staged['commit'][:12]} to https://github.com/{target} ({staged['branch']})")
     return 1 if failures else 0
@@ -351,10 +371,25 @@ def upstream_ci(repo: Repo) -> str:
     return out.strip() or "none"
 
 
+def failed_log_tail(repo: str, job_id: int) -> str:
+    # Some gh versions reject colored logs. Strip terminal controls before keeping any text.
+    cmd = ["gh", "api", f"repos/{repo}/actions/jobs/{job_id}/logs"]
+    result = run_cmd(cmd)
+    if result["rc"] and "--allow-escape-sequences" in result["err"]:
+        result = run_cmd([*cmd, "--allow-escape-sequences"])
+    if result["rc"]:
+        return f"Log unavailable (exit {result['rc']})"
+    clean = re.sub(r"\x1b\[[0-?]*[ -/]*[@-~]", "", result["out"])
+    return "\n".join(
+        "".join(c for c in line if c.isprintable() or c == "\t") for line in clean.splitlines()[-LOG_TAIL:]
+    )
+
+
 def cmd_collect(args: argparse.Namespace, repos: list[Repo]) -> int:
     state = load_state(args.state)
-    out_dir = args.out or args.cache / "cloud" / "results" / time.strftime("%Y%m%d-%H%M%S")
+    out_dir = args.out or args.cache / "cloud" / "results" / (time.strftime("%Y%m%d-%H%M%S") + "-" + uuid4().hex[:8])
     out_dir.mkdir(parents=True, exist_ok=True)
+    save_state(out_dir / "manifest.json", {repo.name: state[repo.name] for repo in repos if repo.name in state})
     rows = []
     for repo in repos:
         entry = state.get(repo.name)
@@ -371,8 +406,7 @@ def cmd_collect(args: argparse.Namespace, repos: list[Repo]) -> int:
             row["jobs"] = jobs
             row["summary"] = summarize_jobs(jobs)
             for failed in row["summary"]["failed"]:
-                log = gh("api", f"repos/{entry['repo']}/actions/jobs/{failed['id']}/logs", check=False)
-                failed["log_tail"] = "\n".join(log.splitlines()[-LOG_TAIL:])
+                failed["log_tail"] = failed_log_tail(entry["repo"], failed["id"])
         row["upstream"] = upstream_ci(repo)
         rows.append(row)
         (out_dir / f"{repo.name}.cloud.json").write_text(json.dumps(row, indent=1) + "\n", encoding="utf-8")
@@ -401,6 +435,7 @@ def main(argv: list[str] | None = None) -> int:
     parser.add_argument("--repos", type=Path, default=DEFAULT_REPOS, help="pinned commits (default: %(default)s)")
     parser.add_argument("--only", nargs="+", metavar="WORD", help="only repositories whose owner/repo contains a word")
     parser.add_argument("--cache", type=Path, default=DEFAULT_CACHE, help="clone cache (default: %(default)s)")
+    parser.add_argument("--manifest", type=Path, help="status/collect: use commits recorded by one push")
     parser.add_argument("--out", type=Path, help="collect: results directory")
     parser.add_argument("--hx", default=None, help="hx executable (default: the one beside this Python, else PATH)")
     parser.add_argument("--timeout", type=float, default=300, help="seconds per hx command (default: %(default)s)")
@@ -425,6 +460,22 @@ def main(argv: list[str] | None = None) -> int:
     if not repos:
         print("No repositories selected.", file=sys.stderr)
         return 2
+    if args.manifest is not None:
+        if args.command not in {"status", "collect"}:
+            parser.error("--manifest is only for status and collect")
+        args.state = args.manifest.expanduser().resolve()
+        entries = load_state(args.state)
+        repos = [r for r in repos if r.name in entries]
+        if not repos:
+            parser.error("manifest is missing or contains no selected repositories")
+        for repo in repos:
+            entry = entries[repo.name]
+            if (
+                entry.get("slug") != repo.slug
+                or entry.get("sha") != repo.sha
+                or not re.fullmatch(r"[0-9a-f]{40}", entry.get("commit", ""))
+            ):
+                parser.error(f"manifest does not match the pinned revision for {repo.slug}")
     command = {"push": cmd_push, "status": cmd_status, "collect": cmd_collect, "archive": cmd_archive}[args.command]
     return command(args, repos)
 

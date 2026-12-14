@@ -19,6 +19,20 @@ Heurix uses eight modular, deterministic detectors (`BaseDetector` subclasses) t
 - **Upgrading:** re-running `hx generate` removes the test, lint and E2E steps that Heurix 0.6.0 and earlier generated when the regenerated job has none, as long as they are unedited and not marked `# @heurix:preserve`.
 - **Backing services inferred:** `psycopg2` / `asyncpg` / `postgresql` / `pgvector` → `postgres:16-alpine` (port 5432); `redis` / `aioredis` / `celery` → `redis:7-alpine` (port 6379).
 
+### FastAPI with a Bun and Vite frontend
+
+For a uv backend that serves `backend/app/frontend`, Heurix checks whether the Bun package in
+`frontend/` writes its Vite build to that directory. The Python job installs and builds the UI
+in its own checkout before importing the application. When the project defines a Compose backend
+and database and provides `backend/scripts/prestart.sh`, the job runs that script before pytest.
+Both steps use the job's PostgreSQL connection or the explicit `[ci.env]` override.
+
+For an Ubuntu browser job, Heurix looks for a health-checked backend in `compose.yml` and a
+Playwright build in `compose.override.yml` that sets `PLAYWRIGHT_BASE_URL` and depends on
+`backend` and `mailpit`. With the matching Bun test script, Dockerfile and prestart script,
+CI builds the images, initializes the database, waits for services, runs the browser suite in
+the Playwright container and brings the stack down even after a failed test.
+
 ## 2. Node.js / TypeScript (`NodeDetector`)
 
 - **Trigger signals:** `package.json`, `.nvmrc`, `.node-version`, `pnpm-lock.yaml`, `yarn.lock`, `bun.lockb`.

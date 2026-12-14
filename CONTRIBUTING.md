@@ -66,6 +66,13 @@ python scripts/realworld/cloud.py collect          # job results, failed steps, 
 python scripts/realworld/cloud.py archive          # when you're done
 ```
 
+Each push prints the path to a manifest containing the scratch commit IDs for that batch.
+Pass it to both `status --manifest <path>` and `collect --manifest <path>` to keep later retries
+out of the comparison. Without that option, both commands use the latest shared state.
+The results directory includes a copy of the selected manifest. For workflows that filter
+pushes by path and include `.github/workflows/**`, the scratch copy gets a unique YAML
+comment so a repeat run changes the workflow file.
+
 ## Docs and the website
 
 Guides live in `docs/`, and the site (docs reader and in-browser playground) is in `site/`:

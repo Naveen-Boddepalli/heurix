@@ -462,3 +462,88 @@ def test_prefer_double_quotes_leaves_block_scalars_and_escapes():
         'a: "3.12"  # pinned\nb: [main, "x"]\nc: \'it\'\'s\'\nd: \'say "hi"\'\n"on": x\n'
         "run: |\n  echo 'hi'\n  k: 'v'\ne: \"${{ secrets.X }}\"\n"
     )
+
+
+def _fullstack_files() -> dict[str, str]:
+    return {
+        "frontend/package.json": _pkg("frontend", {"build": "vite build", "test": "bunx playwright test"}),
+        "frontend/bun.lock": "",
+        "frontend/vite.config.ts": 'export default { build: {\n  outDir: "../backend/app/frontend",\n} }',
+        "frontend/Dockerfile.playwright": "FROM mcr.microsoft.com/playwright\n",
+        "backend/pyproject.toml": '[project]\nname="app"\nversion="1.0"\ndependencies=["fastapi","pytest","psycopg"]\n',
+        "backend/uv.lock": "",
+        "backend/app/main.py": 'ui = Path(__file__).parent / "frontend"\napp.frontend("/", directory=ui)\n',
+        "backend/tests/test_app.py": "",
+        "backend/scripts/prestart.sh": "alembic upgrade head",
+        "compose.yml": "services:\n  db:\n    image: postgres:18\n  backend:\n    build: {context: ., dockerfile: backend/Dockerfile}\n    depends_on: [db]\n    healthcheck: {test: [CMD, curl, localhost]}\n",
+        "compose.override.yml": (
+            "services:\n  mailpit: {image: axllent/mailpit}\n  playwright:\n"
+            "    build: {dockerfile: frontend/Dockerfile.playwright}\n    depends_on: [backend, mailpit]\n"
+            "    environment: [PLAYWRIGHT_BASE_URL=http://backend:8000]\n"
+        ),
+    }
+
+
+def test_backend_builds_vite_assets_and_runs_migrations_before_pytest(tmp_path: Path):
+    jobs = _ci(_write(tmp_path, _fullstack_files()))["jobs"]
+    steps = jobs["test-backend"]["steps"]
+    names = [s["name"] for s in steps]
+    build = names.index("Build frontend for backend")
+    migrate = names.index("Initialize backend database")
+    test = names.index("Run tests (python)")
+    assert names.index("Set up Bun") < names.index("Install frontend dependencies") < build < migrate < test
+    assert steps[build]["working-directory"] == "frontend"
+    assert steps[migrate]["env"]["DATABASE_URL"] == steps[test]["env"]["DATABASE_URL"]
+    assert "@localhost:5432/" in steps[test]["env"]["DATABASE_URL"]
+    e2e = jobs["test-e2e"]["steps"]
+    compose = [s for s in e2e if s.get("run", "").startswith("docker compose")]
+    assert all(s["working-directory"] == "." for s in compose)
+    assert "build backend playwright" in compose[0]["run"]
+    assert "scripts/prestart.sh" in compose[1]["run"]
+    assert "--wait " in compose[2]["run"]
+    assert compose[3]["run"].endswith("run --rm playwright bun run test")
+    assert compose[4]["if"] == "always()"
+    assert not any("playwright install" in s.get("run", "") for s in e2e)
+
+
+def test_unrelated_vite_output_and_incomplete_compose_keep_plain_jobs(tmp_path: Path):
+    files = _fullstack_files()
+    files["frontend/vite.config.ts"] = 'export default { build: { outDir: "dist" } }'
+    files["compose.override.yml"] = "services: {playwright: {image: other}}"
+    doc = _ci(_write(tmp_path, files))
+    assert not any("frontend" in cmd or "prestart.sh" in cmd for cmd in _runs(doc, "test-backend"))
+    assert any("playwright install" in cmd for cmd in _runs(doc, "test-e2e"))
+
+
+def test_regenerate_fullstack_keeps_custom_steps_and_retires_browser_install(tmp_path: Path):
+    files = _fullstack_files()
+    override = files.pop("compose.override.yml")
+    root = _write(tmp_path, files)
+    runner = CliRunner()
+    args = ["generate", "--path", str(root), "--yes", "--no-k8s"]
+    assert runner.invoke(app, args).exit_code == 0
+    path = root / ".github/workflows/ci.yml"
+    old = path.read_text()
+    assert "Install Playwright browsers" in old
+    path.write_text(
+        old.replace(
+            "      - name: Install Playwright browsers",
+            "      - name: Custom check\n        run: echo ready\n      - name: Install Playwright browsers",
+        )
+    )
+    (root / "compose.override.yml").write_text(override)
+    assert runner.invoke(app, args).exit_code == 0
+    updated = path.read_text()
+    assert "Custom check" in updated
+    assert "Install Playwright browsers" not in updated
+    assert updated.count("run --rm playwright bun run test") == 1
+    assert runner.invoke(app, args).exit_code == 0
+    assert path.read_text() == updated
+
+
+def test_browser_setup_uses_host_on_non_linux_runner(tmp_path: Path):
+    files = _fullstack_files()
+    files[".heurix.toml"] = '[ci.runners]\ntest-e2e = "macos-latest"\n'
+    steps = _ci(_write(tmp_path, files))["jobs"]["test-e2e"]["steps"]
+    assert any("playwright install" in step.get("run", "") for step in steps)
+    assert all("docker compose" not in step.get("run", "") for step in steps)

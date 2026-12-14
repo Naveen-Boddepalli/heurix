@@ -126,6 +126,9 @@ class ProjectContext(BaseModel):
     confidence: float = 1.0
     runner: str = "ubuntu-latest"
     matrix_os: list[str] = Field(default_factory=list)
+    build_frontend_for_backend: bool = False
+    backend_prestart: bool = False
+    compose_playwright: bool = False
     split_e2e_jobs: bool | None = None
     policy_config: dict[str, Any] = Field(default_factory=dict)
     # True when the root Cargo.toml declares [workspace]: members share ./target

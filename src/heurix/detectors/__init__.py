@@ -36,6 +36,7 @@ from heurix.detectors.cloud_detector import CloudDetector
 from heurix.detectors.cpp_detector import CppDetector
 from heurix.detectors.docker_detector import DockerDetector
 from heurix.detectors.env_detector import EnvDetector
+from heurix.detectors.fullstack import detect_fullstack
 from heurix.detectors.go_detector import GoDetector
 from heurix.detectors.node_detector import NodeDetector
 from heurix.detectors.python_detector import PythonDetector
@@ -289,5 +290,6 @@ def analyze_repository(root_dir: str | Path) -> ProjectContext:
     # Runs after policy so [services].exclude can target either a compose name
     # (e.g. "db") or a canonical name (e.g. "postgres") before duplicates merge.
     reconcile_services(context, indexer)
+    detect_fullstack(indexer, context)
 
     return context

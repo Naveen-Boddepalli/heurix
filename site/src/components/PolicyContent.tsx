@@ -54,8 +54,10 @@ export function PolicyContent() {
 
       <h3>Kubernetes</h3>
       <p>
-        Manifests are only generated when the repo has a Dockerfile, or when you set <code>include_k8s = true</code>
-        . <code>include_k8s</code> also controls whether <code>hx check</code> looks at <code>k8s/</code>.
+        Manifests are only generated when the repo has a Dockerfile and asks for them: <code>include_k8s = true</code>,
+        a <code>[kubernetes]</code> section, or <code>k8s/</code> manifests an earlier <code>hx generate</code> wrote. A
+        Dockerfile alone gets none. <code>include_k8s</code> also controls whether <code>hx check</code> looks at{' '}
+        <code>k8s/</code>.
       </p>
 
       <p>

@@ -150,6 +150,7 @@ function emptyPolicy(): HeurixPolicy {
     error: null,
     runner: null,
     includeK8s: null,
+    asksForK8s: false,
     includeDependabot: true,
     paths: null,
     pathsIgnore: [],
@@ -168,6 +169,13 @@ function asStringList(v: TomlValue | undefined, key: string): string[] | null {
 
 function loadPolicy(indexer: VirtualRepoIndexer): HeurixPolicy {
   const policy = emptyPolicy();
+  // Manifests an earlier `hx generate` wrote count as asking for Kubernetes (mirrors _has_heurix_k8s_output).
+  policy.asksForK8s = indexer.files.some(
+    (f) =>
+      f.startsWith('k8s/') &&
+      /\.ya?ml$/.test(f) &&
+      (indexer.readText(f) ?? '').slice(0, 200).includes('Synthesized deterministically by Heurix'),
+  );
   const raw = indexer.readText('.heurix.toml');
   if (raw === null) return policy;
   policy.source = '.heurix.toml';
@@ -178,6 +186,7 @@ function loadPolicy(indexer: VirtualRepoIndexer): HeurixPolicy {
     const k8s = doc.kubernetes ?? doc.k8s ?? {};
     if (typeof engine.runner === 'string' && engine.runner.trim()) policy.runner = engine.runner.trim();
     if (typeof ci.include_k8s === 'boolean') policy.includeK8s = ci.include_k8s;
+    if (ci.include_k8s === true || Object.keys(k8s).length > 0) policy.asksForK8s = true;
     if (typeof ci.include_dependabot === 'boolean') policy.includeDependabot = ci.include_dependabot;
     policy.paths = asStringList(ci.paths, 'paths');
     policy.pathsIgnore = asStringList(ci.paths_ignore ?? ci['paths-ignore'], 'paths_ignore') ?? [];
@@ -1684,6 +1693,8 @@ function synthesizeKubernetes(context: ProjectContext, policy: HeurixPolicy): Re
   // a framework alone no longer produces a Deployment for an image nothing builds.
   if (policy.includeK8s === false) return {};
   if (context.containers.length === 0 && policy.includeK8s !== true) return {};
+  // A Dockerfile alone isn't a request for Kubernetes (mirrors _k8s_skip_reason).
+  if (!policy.asksForK8s) return {};
 
   const appName = context.repo_name.toLowerCase().replace(/_/g, '-');
   const primary = context.languages[0];
@@ -2033,6 +2044,10 @@ export function runHeurixScan(repoName: string, files: VirtualFile[]): ScanResul
 
   if (context.containers.length === 0 && policy.includeK8s !== true && context.languages.length > 0) {
     context.explain_log.push('Skipping Kubernetes manifests: no Dockerfile (repo is not containerized)');
+  } else if (context.containers.length > 0 && policy.includeK8s !== false && !policy.asksForK8s) {
+    context.explain_log.push(
+      'Skipping Kubernetes manifests: nothing in the repository asks for them. Add a [kubernetes] section or include_k8s = true under [ci] in .heurix.toml',
+    );
   }
 
   const synthesized: Record<string, string> = {};

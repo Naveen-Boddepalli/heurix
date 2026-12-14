@@ -356,7 +356,7 @@ def resolve_context_ambiguities(
         resolved.services = list(services_fn(resolved.services, non_interactive=non_interactive))
 
     resolved_include_k8s = include_k8s
-    if include_k8s and not k8s_policy_explicit and resolved.containers:
+    if include_k8s and not k8s_policy_explicit and resolved.containers and not resolved.k8s_skip_reason:
         resolved_include_k8s = bool(k8s_fn(default=include_k8s, non_interactive=non_interactive))
 
     return resolved, resolved_include_k8s

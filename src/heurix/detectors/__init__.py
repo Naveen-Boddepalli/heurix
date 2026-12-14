@@ -198,6 +198,33 @@ def find_kubernetes_manifests(indexer: RepoIndexer, limit: int = 3) -> list[str]
     return found
 
 
+K8S_NO_INTENT = "nothing in the repository asks for Kubernetes"
+
+
+def _has_heurix_k8s_output(indexer: RepoIndexer) -> bool:
+    """True when `k8s/` holds manifests an earlier `hx generate` wrote."""
+    return any(
+        path.startswith("k8s/")
+        and path.endswith((".yml", ".yaml"))
+        and "Synthesized deterministically by Heurix" in (indexer.read_text(path) or "")[:200]
+        for path in indexer.files
+    )
+
+
+def _wants_k8s(indexer: RepoIndexer, context: ProjectContext) -> bool:
+    """
+    Whether the repository asks for Kubernetes: a [kubernetes] (or [k8s]) section or
+    `[ci] include_k8s = true` in .heurix.toml, or `k8s/` manifests from an earlier run.
+    """
+    config = context.policy_config if isinstance(context.policy_config, dict) else {}
+    if any(isinstance(config.get(key), dict) and config[key] for key in ("kubernetes", "k8s")):
+        return True
+    ci = config.get("ci")
+    if isinstance(ci, dict) and ci.get("include_k8s") is True:
+        return True
+    return _has_heurix_k8s_output(indexer)
+
+
 def _k8s_skip_reason(indexer: RepoIndexer, context: ProjectContext) -> str | None:
     """Why one generated Deployment wouldn't fit this repository, or None."""
     if not context.containers:
@@ -209,6 +236,8 @@ def _k8s_skip_reason(indexer: RepoIndexer, context: ProjectContext) -> str | Non
     if len(image_dirs) > 1:
         shown = ", ".join(f"{d}/" if d != "." else "the root" for d in image_dirs[:4])
         return f"it builds {len(image_dirs)} images ({shown}), and one Deployment can run only one of them"
+    if not _wants_k8s(indexer, context):
+        return K8S_NO_INTENT
     return None
 
 

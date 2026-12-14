@@ -95,6 +95,8 @@ export interface HeurixPolicy {
   error: string | null;
   runner: string | null;
   includeK8s: boolean | null;
+  /** The repo asks for Kubernetes: a `[kubernetes]`/`[k8s]` section, `include_k8s = true`, or Heurix's own `k8s/` output. */
+  asksForK8s: boolean;
   includeDependabot: boolean;
   paths: string[] | null;
   pathsIgnore: string[];

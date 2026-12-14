@@ -52,6 +52,7 @@ DATASETTE_LIKE = {
     "demos/apache-proxy/Dockerfile": "FROM httpd\nEXPOSE 80\n",
     "setup.py": "from setuptools import setup\nsetup(name='app')\n",
     "tests/test_app.py": "def test_ok():\n    assert True\n",
+    ".heurix.toml": "[ci]\ninclude_k8s = true\n",
 }
 
 

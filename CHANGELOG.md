@@ -6,6 +6,9 @@ All notable changes to Heurix (`hx`) are documented here.
 
 Upgrading: these fixes come from running the CI that Heurix 0.7.0 generated for 12 of the test repositories on GitHub Actions; 6 failed. Re-running `hx generate` updates the generated steps listed below and names each one it changes or removes.
 
+### Changed
+- **Kubernetes manifests only when the repository asks for them.** A Dockerfile alone no longer gets `k8s/`: 5 of the 30 test repositories got manifests nobody wanted, and bakerydemo's own Prettier check failed on one. Heurix generates them when `.heurix.toml` has a `[kubernetes]` (or `[k8s]`) section or `[ci] include_k8s = true`, or when `k8s/` already holds manifests Heurix wrote, so repositories that use them keep getting them. Otherwise `hx generate` says how to turn them on, and the interactive Kubernetes question isn't asked.
+
 ### Fixed
 - **Full-stack FastAPI tests** now build Vite assets in the Python job when the application serves them. For projects with a matching Compose browser service, the Ubuntu Playwright job starts the backend and mail service and waits for readiness.
 - **Cloud comparisons** can follow a single push with `--manifest`. The harness records the selected commit IDs alongside results and collects colored failure logs without terminal controls.

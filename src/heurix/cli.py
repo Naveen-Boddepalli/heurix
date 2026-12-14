@@ -24,7 +24,7 @@ from heurix.core.security import RULES as SECURITY_RULES
 from heurix.core.security import audit_workflows
 from heurix.core.validator import PreflightValidator
 from heurix.core.yamlstyle import prefer_double_quotes
-from heurix.detectors import analyze_repository
+from heurix.detectors import K8S_NO_INTENT, analyze_repository
 from heurix.synthesizers import synthesize_all
 from heurix.ui.console import (
     print_banner,
@@ -239,10 +239,16 @@ def _run_generate(
     if not any(path.startswith(".github/workflows/") for path in synthesized):
         console.print(f"[yellow]{escape(_no_ci_reason(context))}[/yellow]")
     if include_k8s and context.k8s_skip_reason and not any(path.startswith("k8s/") for path in synthesized):
-        console.print(
-            f"[yellow]No Kubernetes manifests: {escape(context.k8s_skip_reason)}.[/yellow] "
-            "[dim]Add a \\[kubernetes] section to .heurix.toml to generate them anyway.[/dim]"
-        )
+        if context.k8s_skip_reason == K8S_NO_INTENT:
+            console.print(
+                "[dim]No Kubernetes manifests: nothing in the repository asks for them. Add a \\[kubernetes] "
+                "section or `include_k8s = true` under \\[ci] in .heurix.toml to generate k8s/.[/dim]"
+            )
+        else:
+            console.print(
+                f"[yellow]No Kubernetes manifests: {escape(context.k8s_skip_reason)}.[/yellow] "
+                "[dim]Add a \\[kubernetes] section to .heurix.toml to generate them anyway.[/dim]"
+            )
     if not synthesized:
         return
 

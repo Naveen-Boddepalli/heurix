@@ -40,16 +40,30 @@ Shorthand for `hx generate --dry-run --diff --yes --no-explain`. Compares existi
 hx diff --path . --k8s
 ```
 
+## `hx fix`
+
+Writes the changes `hx check` asks for, without prompts. It's `hx generate --yes --no-explain` limited to what `hx check` checks: Kubernetes manifests are written only when `.heurix.toml` sets `include_k8s = true`, while `hx generate` writes them by default for containerized projects.
+
+```bash
+hx fix [--path .] [--diff]
+```
+
+- `--diff` / `-d`: print a diff of each file it writes.
+- Merges keep your edits and `# @heurix:preserve` blocks the same way `hx generate` does.
+- It fixes drift only. Security findings need `hx pin` (for `unpinned-uses`) or an edit, and lockfile findings need `gh actions-lock`.
+
+The [GitHub Action's `fix-pr` mode](drift-detection.md#open-pull-requests-that-fix-drift) runs it and opens a pull request with the result.
+
 ## `hx check`
 
 Continuous drift detection. Scans the codebase and checks whether `.github/workflows/ci.yml`, `.github/dependabot.yml`, and configured manifests match current repository dependencies, runtime pins, and package managers.
 
 ```bash
-hx check [--path .] [--security] [--format text|json|sarif]
+hx check [--path .] [--security] [--format text|json|sarif|markdown]
 ```
 
 - `--security`: also audit every workflow for security issues: excessive token permissions, third-party actions not pinned to a SHA, `pull_request_target` and `workflow_run`, checking out pull request code in them, template injection, persisted checkout credentials and `secrets: inherit`. See [the rule list](drift-detection.md#security-audit-hx-check---security).
-- `--format` / `-f`: `text` (default), `json`, or `sarif` for GitHub code scanning. In `json` and `sarif` mode only the report goes to stdout. See [machine-readable reports](drift-detection.md#machine-readable-reports).
+- `--format` / `-f`: `text` (default), `json`, `sarif` for GitHub code scanning, or `markdown` for pull request comments. In `json`, `sarif` and `markdown` mode only the report goes to stdout. See [machine-readable reports](drift-detection.md#machine-readable-reports).
 
 **Exit codes:**
 - `0`: Zero drift detected — workflows match codebase IR (and, with `--security`, no security findings).

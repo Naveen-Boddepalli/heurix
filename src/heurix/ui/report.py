@@ -1,12 +1,14 @@
 """
-Machine-readable `hx check` reports: JSON, and SARIF 2.1.0 for GitHub code scanning.
+Machine-readable `hx check` reports: JSON, SARIF 2.1.0 for GitHub code scanning, and Markdown for
+pull request comments and job summaries.
 
-Both formats are a contract: field names and rule IDs only change in a major release.
+JSON and SARIF are a contract: field names and rule IDs only change in a major release.
 """
 
 from __future__ import annotations
 
 import json
+import re
 from collections.abc import Sequence
 from typing import Any
 
@@ -14,7 +16,7 @@ from heurix import __version__
 from heurix.core.drift import DriftFinding
 from heurix.core.security import RULES as SECURITY_RULES
 
-REPORT_FORMATS = ("text", "json", "sarif")
+REPORT_FORMATS = ("text", "json", "sarif", "markdown")
 
 DOCS_URL = "https://github.com/Naveen-Boddepalli/heurix/blob/main/docs"
 SARIF_SCHEMA = "https://json.schemastore.org/sarif-2.1.0.json"
@@ -122,3 +124,42 @@ def render_sarif(findings: Sequence[DriftFinding]) -> str:
         ],
     }
     return json.dumps(sarif, indent=2)
+
+
+# Markdown characters that could change how a finding renders, plus HTML.
+_MD_SPECIAL = re.compile(r"([\\`*_\[\]<>|#~])")
+# An '@' that GitHub would read as a mention or team mention.
+_MENTION = re.compile(r"(?<![\w/.])@(?=[\w-])")
+
+
+def _md(text: str) -> str:
+    """Escape repository-derived text for Markdown, and keep '@name' from notifying anyone."""
+    return _MENTION.sub("@\u200b", _MD_SPECIAL.sub(r"\\\1", " ".join(text.split())))
+
+
+def _md_finding(f: DriftFinding) -> str:
+    where = f"{f.file_path}:{f.line}" if f.line else f.file_path
+    tag = "" if f.rule_id == "drift" else f" `{f.rule_id}`"
+    icon = "🔴" if f.severity == "ERROR" else "🟡"
+    return f"- {icon} **{_md(where)}**: {_md(f.issue)}{tag}\n  ↳ {_md(f.recommendation)}"
+
+
+def render_markdown(findings: Sequence[DriftFinding], *, security: bool = False) -> str:
+    """A report for a pull request comment or a GitHub job summary."""
+    lines = ["### Heurix check", ""]
+    if not findings:
+        extra = ", and no security issues were found" if security else ""
+        lines.append(f"✅ No drift: the CI/CD configuration matches the repository{extra}.")
+        return "\n".join(lines) + "\n"
+    summary = _summary(findings)
+    lines.append(f"**{summary['total']} finding(s)**: {summary['errors']} error(s), {summary['warnings']} warning(s).")
+    drift = [f for f in findings if f.rule_id not in SECURITY_RULES]
+    audit = [f for f in findings if f.rule_id in SECURITY_RULES]
+    if drift:
+        lines += ["", f"#### Drift ({len(drift)})", "", *(_md_finding(f) for f in drift)]
+        if any(f.rule_id == "drift" for f in drift):
+            lines += ["", "Run `hx fix` to bring the generated configuration back in line."]
+    if audit:
+        lines += ["", f"#### Security ({len(audit)})", "", *(_md_finding(f) for f in audit)]
+        lines += ["", "Silence a finding you accept with `# hx: ignore[<rule-id>]` on the flagged line."]
+    return "\n".join(lines) + "\n"

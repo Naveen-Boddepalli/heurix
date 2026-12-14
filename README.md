@@ -55,7 +55,21 @@ The examples pin v0.7.0 by its commit SHA, as `hx check --security` recommends f
         run: exit 1
 ```
 
-All inputs (`path`, `security`, `format`, `output-file`, `fail-on-findings`, `version`) are described in [docs/drift-detection.md](docs/drift-detection.md#github-action).
+### Comments and fix pull requests
+
+The action can also work like a bot, on your own Actions minutes (free for public repositories). `comment: true` posts the report on pull requests and keeps that one comment up to date. `fix-pr: true`, run on pushes to your default branch or on a schedule, opens a pull request with the changes `hx fix` writes when the workflows drift, updates it while the drift changes, and closes it once the drift is gone:
+
+```yaml
+      - uses: Naveen-Boddepalli/heurix@v0  # pin a release's commit SHA, as above
+        with:
+          fix-pr: true
+          fail-on-findings: false
+          token: ${{ secrets.HEURIX_TOKEN }}  # needs the Workflows permission
+```
+
+GitHub doesn't let the built-in `GITHUB_TOKEN` change files in `.github/workflows/`, so fix pull requests need a fine-grained personal access token or a GitHub App token. [docs/drift-detection.md](docs/drift-detection.md#open-pull-requests-that-fix-drift) has the full workflows and the permissions to grant.
+
+All inputs (`path`, `security`, `format`, `output-file`, `fail-on-findings`, `version`, `comment`, `fix-pr`, `fix-branch`, `token`) are described in [docs/drift-detection.md](docs/drift-detection.md#github-action).
 
 ---
 
@@ -191,6 +205,11 @@ Add `--security` to audit every workflow for excessive token permissions, unpinn
 ```bash
 hx check --security
 hx check --security --format sarif > heurix.sarif
+```
+
+`hx fix` writes the changes `hx check` reports as drift, without prompts:
+```bash
+hx fix
 ```
 
 In GitHub Actions you can also use Heurix as an action; see [docs/drift-detection.md](docs/drift-detection.md#github-action) for its inputs:

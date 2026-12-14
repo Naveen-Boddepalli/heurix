@@ -62,9 +62,83 @@ The action installs the Heurix version at the ref you pin, unless you set `versi
 | `format` | `text` | `text`, `json` or `sarif`. |
 | `output-file` | (log) | Write the report to this file instead of the job log. |
 | `fail-on-findings` | `true` | Set to `false` to let later steps run (for example a SARIF upload) and read the `exit-code` output instead. Invalid input still fails the step. |
-| `version` | (action ref) | Install this Heurix version from PyPI instead, e.g. `0.7.0`. |
+| `version` | (action ref) | Install this Heurix version from PyPI instead, e.g. `0.7.0`. `comment` and `fix-pr` need a version with `hx fix`. |
+| `comment` | `false` | On pull request events, post the report as a comment and update it on later pushes. See [below](#comment-on-pull-requests). |
+| `fix-pr` | `false` | On push, schedule and `workflow_dispatch` events, open or update a pull request with the changes `hx fix` writes. See [below](#open-pull-requests-that-fix-drift). |
+| `fix-branch` | `heurix/fix` | Branch the fix pull request comes from. |
+| `token` | `GITHUB_TOKEN` | Token for comments and fix pull requests. |
 
-The `exit-code` output is `0` with no findings, `1` with findings, and `2` for invalid input.
+The `exit-code` output is `0` with no findings, `1` with findings, and `2` for invalid input. With `fix-pr`, the `pull-request-url` output is the pull request it opened or updated. When findings fail the step, they do so after the comment and fix pull request.
+
+`comment` and `fix-pr` also write the report to the job summary. They run on GitHub-hosted runners as they are; a self-hosted runner needs `git` and the GitHub CLI (`gh`).
+
+### Comment on pull requests
+
+With `comment: true`, a pull request with findings gets one comment with the report, and later pushes update that comment instead of adding new ones. When the findings are fixed, the comment says so. A clean pull request gets no comment. The job needs `pull-requests: write`:
+
+```yaml
+name: Heurix
+on: [push, pull_request]
+permissions:
+  contents: read
+jobs:
+  heurix:
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+      pull-requests: write  # comment
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+      - uses: Naveen-Boddepalli/heurix@v0  # pin a release's commit SHA, as above
+        with:
+          comment: true
+```
+
+Pull requests from forks get a read-only token, so the action can't comment on them. It logs a warning instead and the report is still in the job summary.
+
+### Open pull requests that fix drift
+
+With `fix-pr: true`, the action works like a bot that runs on your own Actions minutes, which are free for public repositories. When it finds drift on a branch, it runs [`hx fix`](cli-reference.md#hx-fix) in a clean copy of the commit, pushes the result to `heurix/fix` and opens a pull request against that branch. Later runs update the same pull request. If you close it and keep the branch, later runs leave those exact changes alone and open a new one only when the fix changes. If the drift goes away, the action closes its pull request and deletes the branch. It only fixes drift: security findings and lockfile findings stay in the report, and `hx pin` fixes `unpinned-uses`.
+
+Run it on pushes to your default branch, on a schedule, or by hand. It skips pull request events.
+
+```yaml
+name: Heurix fix
+on:
+  push:
+    branches: [main]
+  schedule:
+    - cron: "0 6 * * 1"  # Mondays
+  workflow_dispatch:
+permissions:
+  contents: read
+jobs:
+  fix:
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+      pull-requests: write
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+      - uses: Naveen-Boddepalli/heurix@v0  # pin a release's commit SHA, as above
+        with:
+          fix-pr: true
+          fail-on-findings: false
+          token: ${{ secrets.HEURIX_TOKEN }}
+```
+
+**The token.** Most fixes change files in `.github/workflows/`, and GitHub refuses those pushes from the built-in `GITHUB_TOKEN`, which can't be given the Workflows permission. Use one of these instead:
+
+- A [fine-grained personal access token](https://github.com/settings/personal-access-tokens/new) limited to the repository, with **Contents**, **Pull requests** and **Workflows** set to read and write. Save it as a repository secret such as `HEURIX_TOKEN`.
+- A GitHub App token from [`actions/create-github-app-token`](https://github.com/actions/create-github-app-token), for an app with those three permissions.
+
+Both are free. Pull requests opened with either one also run your CI, which pull requests opened with `GITHUB_TOKEN` don't. When a push is refused, the step fails with what to change, and the job summary still shows the diff so you can apply it by hand.
+
+With the default `GITHUB_TOKEN`, a fix that touches only files outside `.github/workflows/` (such as `.github/dependabot.yml`) can still go through. That needs **Settings → Actions → General → Allow GitHub Actions to create and approve pull requests** turned on.
 
 ## Security audit (`hx check --security`)
 
@@ -107,6 +181,8 @@ Workflows Heurix generates have no findings except `unpinned-uses` for third-par
 ```
 
 `rule_id` is `drift` for drift findings, `lockfile` for lockfile findings, or one of the security rules above. `line` is `null` when a finding is about a whole file.
+
+`--format markdown` prints the report as Markdown for pull request comments and job summaries. The action's `comment` and `fix-pr` modes use it. Unlike JSON and SARIF, its layout isn't a contract.
 
 `--format sarif` prints SARIF 2.1.0, which GitHub code scanning shows as alerts on pull requests and in the Security tab. Security rules carry a `security-severity` score, so code scanning ranks them. Upload it from a workflow (code scanning on private repositories needs GitHub Code Security):
 

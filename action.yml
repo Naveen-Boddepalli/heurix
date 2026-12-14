@@ -1,5 +1,5 @@
 name: Heurix check
-description: Fail CI when workflows drift from the repository, or (optionally) have security issues, using hx check.
+description: Fail CI when workflows drift from the repository or have security issues, comment on pull requests, and open pull requests that fix drift.
 author: Heurix Contributors
 branding:
   icon: check-circle
@@ -30,11 +30,30 @@ inputs:
     description: Heurix version to install from PyPI, e.g. 0.7.0. Empty installs the version at the action ref you use.
     required: false
     default: ""
+  comment:
+    description: On pull request events, post the report as a comment and keep it updated. Needs pull-requests write permission.
+    required: false
+    default: "false"
+  fix-pr:
+    description: On push, schedule and workflow_dispatch events, open or update a pull request with the changes hx fix writes when there is drift. Changing workflow files needs a token input with the Workflows permission.
+    required: false
+    default: "false"
+  fix-branch:
+    description: Branch the fix-pr mode pushes to.
+    required: false
+    default: heurix/fix
+  token:
+    description: Token for comments and fix pull requests. The default GITHUB_TOKEN can't change files in .github/workflows.
+    required: false
+    default: ${{ github.token }}
 
 outputs:
   exit-code:
     description: Exit code of hx check (0 no findings, 1 findings, 2 bad input).
     value: ${{ steps.check.outputs.exit-code }}
+  pull-request-url:
+    description: URL of the pull request the fix-pr mode opened or updated, if any.
+    value: ${{ steps.fix.outputs.pull-request-url }}
 
 runs:
   using: composite
@@ -68,7 +87,6 @@ runs:
         HX_SECURITY: ${{ inputs.security }}
         HX_FORMAT: ${{ inputs.format }}
         HX_OUTPUT_FILE: ${{ inputs.output-file }}
-        HX_FAIL: ${{ inputs.fail-on-findings }}
       run: |
         set -uo pipefail
         args=(check --path "$HX_PATH" --format "$HX_FORMAT")
@@ -82,7 +100,80 @@ runs:
         fi
         code=$?
         echo "exit-code=$code" >> "$GITHUB_OUTPUT"
-        if [ "$code" -ne 0 ] && { [ "$HX_FAIL" = "true" ] || [ "$code" -ne 1 ]; }; then
+        # Findings (1) fail the job in the last step, after the comment and fix steps; bad input fails here.
+        if [ "$code" -gt 1 ]; then
           exit "$code"
         fi
         exit 0
+
+    - name: Write Markdown report
+      id: report
+      shell: bash
+      env:
+        HX_PATH: ${{ inputs.path }}
+        HX_SECURITY: ${{ inputs.security }}
+        HX_COMMENT: ${{ inputs.comment }}
+        HX_FIX: ${{ inputs.fix-pr }}
+      run: |
+        set -uo pipefail
+        if [ "$HX_COMMENT" != "true" ] && [ "$HX_FIX" != "true" ]; then
+          exit 0
+        fi
+        report="$RUNNER_TEMP/heurix-report.md"
+        args=(check --path "$HX_PATH" --format markdown)
+        if [ "$HX_SECURITY" = "true" ]; then
+          args+=(--security)
+        fi
+        hx "${args[@]}" > "$report"
+        if [ "$?" -gt 1 ]; then
+          echo "::error::This Heurix version can't write Markdown reports, which comment and fix-pr need. Leave the version input empty to use the version at the action ref."
+          exit 1
+        fi
+        cat "$report" >> "$GITHUB_STEP_SUMMARY"
+        echo "file=$report" >> "$GITHUB_OUTPUT"
+        # hx check exits 1 when it finds something; a report that doesn't parse is the error.
+        json=$(hx check --path "$HX_PATH" --format json)
+        if ! drift=$(printf '%s' "$json" | python3 -c 'import json, sys; print(sum(f["rule_id"] == "drift" for f in json.load(sys.stdin)["findings"]))'); then
+          echo "::error::Couldn't read the hx check report. See the check step's log."
+          exit 1
+        fi
+        echo "drift=$drift" >> "$GITHUB_OUTPUT"
+
+    - name: Comment on the pull request
+      shell: bash
+      env:
+        HX_COMMENT: ${{ inputs.comment }}
+        HX_CODE: ${{ steps.check.outputs.exit-code }}
+        HX_REPORT: ${{ steps.report.outputs.file }}
+        HX_SCRIPT: ${{ github.action_path }}/action/pr-comment.sh
+        GH_TOKEN: ${{ inputs.token }}
+      run: |
+        if [ "$HX_COMMENT" = "true" ]; then
+          bash "$HX_SCRIPT"
+        fi
+
+    - name: Open a pull request that fixes drift
+      id: fix
+      shell: bash
+      env:
+        HX_FIX: ${{ inputs.fix-pr }}
+        HX_PATH: ${{ inputs.path }}
+        HX_BRANCH: ${{ inputs.fix-branch }}
+        HX_DRIFT: ${{ steps.report.outputs.drift }}
+        HX_REPORT: ${{ steps.report.outputs.file }}
+        HX_SCRIPT: ${{ github.action_path }}/action/fix-pr.sh
+        GH_TOKEN: ${{ inputs.token }}
+      run: |
+        if [ "$HX_FIX" = "true" ]; then
+          bash "$HX_SCRIPT"
+        fi
+
+    - name: Fail on findings
+      shell: bash
+      env:
+        HX_CODE: ${{ steps.check.outputs.exit-code }}
+        HX_FAIL: ${{ inputs.fail-on-findings }}
+      run: |
+        if [ "$HX_CODE" != "0" ] && [ "$HX_FAIL" = "true" ]; then
+          exit "$HX_CODE"
+        fi

@@ -42,7 +42,7 @@ from heurix.ui.prompts import (
     prompt_k8s_generation,
     resolve_context_ambiguities,
 )
-from heurix.ui.report import REPORT_FORMATS, render_json, render_sarif
+from heurix.ui.report import REPORT_FORMATS, render_json, render_markdown, render_sarif
 
 app = typer.Typer(
     name="hx",
@@ -169,8 +169,13 @@ def _run_generate(
     diff_style: str = "unified",
     strict: bool = False,
     allow_empty: bool = False,
+    k8s_by_default: bool = True,
 ) -> None:
-    """Core generate/diff workflow using pure Python arguments (safe from Typer OptionInfo)."""
+    """Core generate/diff workflow using pure Python arguments (safe from Typer OptionInfo).
+
+    `k8s_by_default` decides Kubernetes manifests when .heurix.toml doesn't set include_k8s:
+    `generate` writes them, while `fix` follows `hx check`, which only checks them on request.
+    """
     effective_diff_style = ("side-by-side" if side_by_side else (diff_style or "unified")).strip().lower()
     try:
         resolve_diff_style(effective_diff_style)
@@ -214,7 +219,7 @@ def _run_generate(
     # 4. Resolve policy and interactive ambiguities
     policy = HeurixPolicy.from_raw(context.policy_config)
     include_dependabot = policy.ci.include_dependabot
-    include_k8s = (policy.ci.include_k8s if policy.ci.include_k8s is not None else k8s) if k8s else False
+    include_k8s = (policy.ci.include_k8s if policy.ci.include_k8s is not None else k8s_by_default) if k8s else False
     headless = yes or non_interactive
 
     if not headless:
@@ -510,7 +515,10 @@ def check(
         help="Also audit every workflow for security issues (permissions, unpinned actions, injection).",
     ),
     output_format: str = typer.Option(
-        "text", "--format", "-f", help="Report format: text, json, or sarif (for GitHub code scanning)."
+        "text",
+        "--format",
+        "-f",
+        help="Report format: text, json, sarif (for GitHub code scanning) or markdown (for PR comments).",
     ),
 ):
     """
@@ -561,6 +569,8 @@ def check(
         typer.echo(render_json(findings))
     elif output_format == "sarif":
         typer.echo(render_sarif(findings))
+    elif output_format == "markdown":
+        typer.echo(render_markdown(findings, security=security, skipped=nothing), nl=False)
     else:
         _print_findings_text(findings, security=security, drift_checked=not nothing)
     raise typer.Exit(code=1 if findings else 0)
@@ -597,6 +607,24 @@ def _print_finding(f: DriftFinding) -> None:
     tag = "" if f.rule_id == "drift" else f" [dim]{escape('[' + f.rule_id + ']')}[/dim]"
     console.print(f"[{color}][bold]{escape(where)}:[/bold] {escape(f.issue)}[/{color}]{tag}")
     console.print(f"  [dim]↳ Recommendation: {escape(f.recommendation)}[/dim]\n")
+
+
+@app.command()
+def fix(
+    path: str = typer.Option(".", "--path", "-p", help="Root directory of repository."),
+    diff: bool = typer.Option(False, "--diff", "-d", help="Show a diff of the changes written."),
+):
+    """
+    Write the changes 'hx check' asks for, without prompts: the same files and policy it checks.
+    """
+    _run_generate(
+        path=path,
+        explain=False,
+        diff=diff,
+        yes=True,
+        non_interactive=True,
+        k8s_by_default=False,
+    )
 
 
 @app.command()

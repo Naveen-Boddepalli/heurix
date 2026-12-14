@@ -1285,3 +1285,31 @@ def test_cli_harden_lists_added_keys_and_is_stable(tmp_path: Path):
     assert again.exit_code == 0, again.stdout
     assert "adding hardening" not in again.stdout
     assert workflow.read_text(encoding="utf-8") == text
+
+
+def test_fix_writes_what_check_reports_without_kubernetes_by_default(tmp_path: Path):
+    (tmp_path / "app.py").write_text("print('hi')\n", encoding="utf-8")
+    (tmp_path / "requirements.txt").write_text("requests\n", encoding="utf-8")
+    (tmp_path / "Dockerfile").write_text("FROM python:3.12-slim\nEXPOSE 8000\n", encoding="utf-8")
+    assert runner.invoke(app, ["check", "--path", str(tmp_path)]).exit_code == 1
+
+    result = runner.invoke(app, ["fix", "--path", str(tmp_path)])
+
+    assert result.exit_code == 0, result.output
+    assert (tmp_path / ".github/workflows/ci.yml").exists()
+    # hx check only checks Kubernetes manifests when .heurix.toml asks, so hx fix doesn't write them.
+    assert not (tmp_path / "k8s").exists()
+    assert runner.invoke(app, ["check", "--path", str(tmp_path)]).exit_code == 0
+
+
+def test_fix_writes_kubernetes_manifests_when_the_policy_asks(tmp_path: Path):
+    (tmp_path / "app.py").write_text("print('hi')\n", encoding="utf-8")
+    (tmp_path / "requirements.txt").write_text("requests\n", encoding="utf-8")
+    (tmp_path / "Dockerfile").write_text("FROM python:3.12-slim\nEXPOSE 8000\n", encoding="utf-8")
+    (tmp_path / ".heurix.toml").write_text("[ci]\ninclude_k8s = true\n", encoding="utf-8")
+
+    result = runner.invoke(app, ["fix", "--path", str(tmp_path)])
+
+    assert result.exit_code == 0, result.output
+    assert (tmp_path / "k8s").is_dir()
+    assert runner.invoke(app, ["check", "--path", str(tmp_path)]).exit_code == 0

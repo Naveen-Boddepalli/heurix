@@ -6,8 +6,10 @@ All notable changes to Heurix (`hx`) are documented here.
 
 Upgrading: these fixes come from running the CI that Heurix 0.7.0 generated for 12 of the test repositories on GitHub Actions; 6 failed. Re-running `hx generate` updates the generated steps listed below and names each one it changes or removes.
 
-### Changed
-- **Kubernetes manifests only when the repository asks for them.** A Dockerfile alone no longer gets `k8s/`: 5 of the 30 test repositories got manifests nobody wanted, and bakerydemo's own Prettier check failed on one. Heurix generates them when `.heurix.toml` has a `[kubernetes]` (or `[k8s]`) section or `[ci] include_k8s = true`, or when `k8s/` already holds manifests Heurix wrote, so repositories that use them keep getting them. Otherwise `hx generate` says how to turn them on, and the interactive Kubernetes question isn't asked.
+### Added
+- **The GitHub Action can comment on pull requests and open pull requests that fix drift.** `comment: true` posts the `hx check` report on a pull request and updates that one comment on later pushes. `fix-pr: true` runs `hx fix` on push, schedule or `workflow_dispatch` events and opens or updates a pull request from `heurix/fix`, and closes it once the drift is gone. GitHub's built-in `GITHUB_TOKEN` can't push changes to `.github/workflows/`, so pass a token with the Workflows permission as `token`. When a push is refused, the step says which permission is missing and the job summary shows the diff. Findings now fail the action's last step instead of the check step, so the comment and pull request come first.
+- **`hx fix`** writes the changes `hx check` reports as drift without prompts. Unlike `hx generate`, it writes Kubernetes manifests only when `.heurix.toml` asks for them, as `hx check` does.
+- **`hx check --format markdown`** prints the report as Markdown for pull request comments and job summaries.
 
 ### Fixed
 - **Full-stack FastAPI tests** now build Vite assets in the Python job when the application serves them. For projects with a matching Compose browser service, the Ubuntu Playwright job starts the backend and mail service and waits for readiness.
@@ -19,6 +21,9 @@ Upgrading: these fixes come from running the CI that Heurix 0.7.0 generated for 
 - **Workspace packages were tested before the packages they import were built.** Hono's adapters depend on the root `hono` package through `workspace:*`, and its exports point at `dist/`, so all 8 adapter jobs failed with `TS2307: Cannot find module 'hono'`. A package's job in a Node workspace now has a `Build workspace dependencies` step after the install that builds the workspace packages it imports that have a `build` script: `pnpm --filter "<package>^..." run build` with pnpm, and `npm run build -w`, `yarn workspace <name> run build` or `bun --cwd <path> run build` for each one, in dependency order, otherwise. Re-running `hx generate` adds the step.
 - **Clippy failed projects that don't use it.** ripgrep's CI never runs clippy, and Rust 1.100 added lints (`new_without_default`, `needless_lifetimes`) that made the generated `cargo clippy -- -D warnings` fail with 9 errors. The clippy step is now added only when the project enforces clippy: one of its workflows runs it, or it has a `clippy.toml` / `.clippy.toml` or a `[lints.clippy]` / `[workspace.lints.clippy]` table. Axum, which runs clippy in its CI, keeps the step. Re-running `hx generate` removes the `Lint code (rust)` step from projects without one of these, unless you edited it or marked it `# @heurix:preserve`; add a `clippy.toml` to get it back.
 - **Go tests that run built binaries failed under `-cover`.** cli/cli's tests build `gh` and compare its stderr, and with `go test -cover` those binaries print `warning: GOCOVERDIR not set` on every run, so about 25 tests failed. The test step is now `go test -v -race ./...`. Coverage is a reporting choice; add `-cover` to the step and mark it `# @heurix:preserve` to keep it.
+
+### Changed
+- **Kubernetes manifests only when the repository asks for them.** A Dockerfile alone no longer gets `k8s/`: 5 of the 30 test repositories got manifests nobody wanted, and bakerydemo's own Prettier check failed on one. Heurix generates them when `.heurix.toml` has a `[kubernetes]` (or `[k8s]`) section or `[ci] include_k8s = true`, or when `k8s/` already holds manifests Heurix wrote, so repositories that use them keep getting them. Otherwise `hx generate` says how to turn them on, and the interactive Kubernetes question isn't asked.
 
 ## 0.7.0 — 2026-12-10
 

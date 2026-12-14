@@ -564,7 +564,7 @@ def check(
     elif output_format == "sarif":
         typer.echo(render_sarif(findings))
     elif output_format == "markdown":
-        typer.echo(render_markdown(findings, security=security), nl=False)
+        typer.echo(render_markdown(findings, security=security, skipped=nothing), nl=False)
     else:
         _print_findings_text(findings, security=security, drift_checked=not nothing)
     raise typer.Exit(code=1 if findings else 0)

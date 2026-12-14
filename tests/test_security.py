@@ -329,6 +329,31 @@ def test_check_markdown_report(tmp_path: Path):
     assert "Heurix (hx)" not in out  # only the report goes to stdout
 
 
+def test_check_markdown_report_says_when_drift_checks_were_skipped(tmp_path: Path):
+    (tmp_path / "README.md").write_text("# Notes\n", encoding="utf-8")
+    runner = CliRunner()
+
+    result = runner.invoke(app, ["check", "--path", str(tmp_path), "--format", "markdown"])
+
+    assert result.exit_code == 0
+    assert result.stdout == (
+        "### Heurix check\n\n"
+        "Drift checks skipped: No language manifests, test files or Dockerfiles detected in repository.\n"
+    )
+    assert "No drift" not in result.stdout
+
+    _workflow(tmp_path, "on: push\npermissions: {}\njobs:\n  a:\n    runs-on: x\n    steps:\n      - run: echo\n")
+    clean = runner.invoke(app, ["check", "--path", str(tmp_path), "--security", "--format", "markdown"])
+    assert clean.exit_code == 0
+    assert clean.stdout.endswith("in repository.\n\n✅ No security issues found.\n")
+
+    _workflow(tmp_path, "on: push\njobs:\n  a:\n    runs-on: x\n    steps:\n      - uses: o/a@v1\n", "x.yml")
+    found = runner.invoke(app, ["check", "--path", str(tmp_path), "--security", "--format", "markdown"])
+    assert found.exit_code == 1
+    assert "Drift checks skipped:" in found.stdout
+    assert "#### Security (2)" in found.stdout and "#### Drift" not in found.stdout
+
+
 def test_markdown_escapes_repository_text():
     from heurix.ui.report import _md
 

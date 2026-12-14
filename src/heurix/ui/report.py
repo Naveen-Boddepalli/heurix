@@ -144,12 +144,23 @@ def _md_finding(f: DriftFinding) -> str:
     return f"- {icon} **{_md(where)}**: {_md(f.issue)}{tag}\n  ↳ {_md(f.recommendation)}"
 
 
-def render_markdown(findings: Sequence[DriftFinding], *, security: bool = False) -> str:
-    """A report for a pull request comment or a GitHub job summary."""
+def render_markdown(findings: Sequence[DriftFinding], *, security: bool = False, skipped: str | None = None) -> str:
+    """A report for a pull request comment or a GitHub job summary.
+
+    `skipped` is why drift checks didn't run (Heurix found nothing to generate CI for), if they didn't.
+    """
     lines = ["### Heurix check", ""]
+    if skipped:
+        lines += [f"Drift checks skipped: {_md(skipped)}", ""]
     if not findings:
-        extra = ", and no security issues were found" if security else ""
-        lines.append(f"✅ No drift: the CI/CD configuration matches the repository{extra}.")
+        if skipped:
+            if security:
+                lines.append("✅ No security issues found.")
+            else:
+                lines.pop()  # the skip notice is the whole report
+        else:
+            extra = ", and no security issues were found" if security else ""
+            lines.append(f"✅ No drift: the CI/CD configuration matches the repository{extra}.")
         return "\n".join(lines) + "\n"
     summary = _summary(findings)
     lines.append(f"**{summary['total']} finding(s)**: {summary['errors']} error(s), {summary['warnings']} warning(s).")

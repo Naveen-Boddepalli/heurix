@@ -17,12 +17,18 @@ class ServiceRequirement(BaseModel):
     env: dict[str, str] = Field(default_factory=dict)
     source_file: str = ""  # e.g. "docker-compose.yml" or "pyproject.toml"
     package_path: str | None = None  # None = root/global; e.g. "services/api"
+    # Compose services only: for each built service that depends on this one, the directories
+    # its code may live in, most specific first (Dockerfile directory, then build context).
+    # Jobs for those directories get the service; empty means no dependents are known.
+    consumer_dirs: list[list[str]] = Field(default_factory=list)
 
 
 class LanguageContext(BaseModel):
     language: str  # "python", "node", "rust", "go", "cpp"
     runtime_version: str  # "3.12", "20.x", "1.78"
     version_source: str  # ".python-version", "pyproject.toml", ".nvmrc"
+    # The range the version came from (`engines.node`, `requires-python`), when it came from one.
+    version_range: str | None = None
     package_manager: str  # "uv", "poetry", "npm", "pnpm", "yarn", "bun", "cargo", "gomod", "cmake"
     install_cmd: str
     build_cmd: str | None = None
@@ -42,6 +48,12 @@ class LanguageContext(BaseModel):
     # package.json declaring an exact `packageManager` (e.g. "pnpm@9.12.0"), if any
     package_manager_spec_file: str | None = None
     is_workspace_root: bool | None = None
+    # Runtimes the package's scripts call that its package manager doesn't set up, as runtime ->
+    # version file ("" for none): Hono's bun adapter runs `bun test` from a pnpm workspace.
+    extra_runtimes: dict[str, str] = Field(default_factory=dict)
+    # True when this root's commands run every workspace member (`cargo test --workspace`,
+    # `pnpm -r test`): CI gets one job here, and the members marked `in_root_job` get none.
+    runs_workspace: bool = False
 
 
 class ContainerContext(BaseModel):
@@ -50,6 +62,8 @@ class ContainerContext(BaseModel):
     base_image: str = ""
     has_healthcheck: bool = False
     build_target: str | None = None
+    # The final stage's `USER` ("1000", "1000:1000", "node"), or None when it never sets one (root).
+    user: str | None = None
 
 
 class DeploymentTarget(BaseModel):
@@ -69,6 +83,7 @@ class MonorepoPackage(BaseModel):
     package_manager: str
     runtime_version: str = ""
     version_source: str = ""
+    version_range: str | None = None
     install_cmd: str | None = None
     build_cmd: str | None = None
     test_cmd: str | None = None
@@ -81,6 +96,13 @@ class MonorepoPackage(BaseModel):
     cache_dependency_path: str | None = None
     package_manager_spec_file: str | None = None
     matrix_versions: list[str] = Field(default_factory=list)
+    extra_runtimes: dict[str, str] = Field(default_factory=dict)  # see LanguageContext
+    # Builds the workspace packages this one imports (`pnpm --filter "pkg^..." run build`), whose
+    # entry points are usually build output such as dist/; runs after the install step.
+    deps_build_cmd: str | None = None
+    # Tested by the workspace root's job (see LanguageContext.runs_workspace) rather than a job
+    # of its own. `hx check` still checks that some job covers it.
+    in_root_job: bool = False
 
 
 class ProjectContext(BaseModel):
@@ -104,10 +126,24 @@ class ProjectContext(BaseModel):
     confidence: float = 1.0
     runner: str = "ubuntu-latest"
     matrix_os: list[str] = Field(default_factory=list)
+    build_frontend_for_backend: bool = False
+    backend_prestart: bool = False
+    compose_playwright: bool = False
     split_e2e_jobs: bool | None = None
     policy_config: dict[str, Any] = Field(default_factory=dict)
     # True when the root Cargo.toml declares [workspace]: members share ./target
     cargo_workspace: bool = False
+    # Renovate's config file when the repository uses Renovate for dependency updates; Heurix then
+    # leaves out dependabot.yml.
+    renovate_config: str | None = None
+    # Manifests of ecosystems Heurix doesn't support yet, as "deno.json (Deno)".
+    unsupported_markers: list[str] = Field(default_factory=list)
+    # Why Kubernetes manifests aren't generated without an explicit [kubernetes] policy: the
+    # repository has its own, or several app images that one Deployment can't describe.
+    k8s_skip_reason: str | None = None
+    # The Prettier config (or package.json) that makes Prettier prefer double quotes in YAML: the
+    # files Heurix writes then quote as `"3.12"` instead of `'3.12'`, so `prettier --check` passes.
+    yaml_double_quotes: str | None = None
 
     def sync_required_secrets(self) -> None:
         """Synchronize test_secrets and deployment_secrets into required_secrets without duplicates."""

@@ -23,6 +23,7 @@ from heurix.core.policy import HeurixPolicy
 from heurix.core.security import RULES as SECURITY_RULES
 from heurix.core.security import audit_workflows
 from heurix.core.validator import PreflightValidator
+from heurix.core.yamlstyle import prefer_double_quotes
 from heurix.detectors import analyze_repository
 from heurix.synthesizers import synthesize_all
 from heurix.ui.console import (
@@ -120,6 +121,29 @@ def _synthesize_or_exit(
         raise typer.Exit(code=1) from e
 
 
+def _nothing_detected(context: ProjectContext) -> str | None:
+    """
+    Why there's nothing to generate or check, or None when there is.
+
+    `generate` and `check` share this, so `check` doesn't demand files that `generate` refuses
+    to write. It names what it found instead of saying there's no code.
+    """
+    if context.languages or context.containers:
+        return None
+    if context.unsupported_markers:
+        found = ", ".join(context.unsupported_markers)
+        return f"Found {found}; Heurix doesn't support that yet, so there is no CI to generate or check."
+    return "No language manifests, test files or Dockerfiles detected in repository."
+
+
+def _no_ci_reason(context: ProjectContext) -> str:
+    """Why `generate` writes no CI workflow although it found something (a Dockerfile, say)."""
+    if context.unsupported_markers:
+        found = ", ".join(context.unsupported_markers)
+        return f"No CI workflow: found {found}, which Heurix doesn't support yet, and no language it can build or test."
+    return "No CI workflow: no language Heurix can build or test was found."
+
+
 def _print_context_warnings(context: ProjectContext, out: Console | None = None) -> None:
     """Show problems found while scanning (bad manifests, invalid policy)."""
     for warning in context.warnings:
@@ -180,12 +204,13 @@ def _run_generate(
         _print_context_warnings(context)
 
     # 3. Guard against empty / no-code repository
-    if not context.languages and not context.containers and not allow_empty:
+    nothing = _nothing_detected(context)
+    if nothing and not allow_empty:
         console.print(
             Panel.fit(
-                "[yellow]No language manifests, test files or Dockerfiles detected in repository.[/yellow]\n"
-                "[dim]Refusing to generate empty workflows in a directory with no code. Pass --allow-empty to override.[/dim]",
-                title="Empty Repository",
+                f"[yellow]{escape(nothing)}[/yellow]\n"
+                "[dim]Refusing to generate empty workflows. Pass --allow-empty to override.[/dim]",
+                title="Nothing to Generate" if context.unsupported_markers else "Empty Repository",
                 border_style="yellow",
             )
         )
@@ -216,8 +241,14 @@ def _run_generate(
         include_k8s=include_k8s,
         include_dependabot=include_dependabot,
     )
+    if not any(path.startswith(".github/workflows/") for path in synthesized):
+        console.print(f"[yellow]{escape(_no_ci_reason(context))}[/yellow]")
+    if include_k8s and context.k8s_skip_reason and not any(path.startswith("k8s/") for path in synthesized):
+        console.print(
+            f"[yellow]No Kubernetes manifests: {escape(context.k8s_skip_reason)}.[/yellow] "
+            "[dim]Add a \\[kubernetes] section to .heurix.toml to generate them anyway.[/dim]"
+        )
     if not synthesized:
-        console.print("[yellow]No relevant languages or container configs detected to synthesize.[/yellow]")
         return
 
     # Validate repository boundary containment for all candidate output paths before validation or I/O
@@ -271,6 +302,9 @@ def _run_generate(
             merger.locked_action_refs = lock.locked_refs(rel_path) if lock and lock.covers(rel_path) else None
             try:
                 merged_content = merger.merge_yaml(existing_content, new_content) if non_destructive else new_content
+                if context.yaml_double_quotes:
+                    # The merger writes changed values in ruamel's single quotes.
+                    merged_content = prefer_double_quotes(merged_content, frozenset(existing_content.split("\n")))
             except YamlSyntaxError as e:
                 console.print(
                     Panel.fit(
@@ -509,14 +543,19 @@ def check(
         raise typer.Exit(code=1)
     _print_context_warnings(context, out)
     policy = HeurixPolicy.from_raw(context.policy_config)
-    synthesized = _synthesize_or_exit(
-        context,
-        include_k8s=bool(policy.ci.include_k8s),
-        include_dependabot=policy.ci.include_dependabot,
-        out=out,
-    )
-
-    findings = DriftDetector(repo_path).check_drift(context, synthesized)
+    nothing = _nothing_detected(context)
+    findings: list[DriftFinding] = []
+    if nothing:
+        # The same guard as `generate`: there is nothing Heurix would write, so nothing drifts.
+        out.print(f"[yellow]{escape(nothing)}[/yellow] [dim]Skipping drift checks.[/dim]")
+    else:
+        synthesized = _synthesize_or_exit(
+            context,
+            include_k8s=bool(policy.ci.include_k8s),
+            include_dependabot=policy.ci.include_dependabot,
+            out=out,
+        )
+        findings = DriftDetector(repo_path).check_drift(context, synthesized)
     if security:
         findings.extend(audit_workflows(repo_path))
 
@@ -527,11 +566,15 @@ def check(
     elif output_format == "markdown":
         typer.echo(render_markdown(findings, security=security), nl=False)
     else:
-        _print_findings_text(findings, security=security)
+        _print_findings_text(findings, security=security, drift_checked=not nothing)
     raise typer.Exit(code=1 if findings else 0)
 
 
-def _print_findings_text(findings: list[DriftFinding], *, security: bool) -> None:
+def _print_findings_text(findings: list[DriftFinding], *, security: bool, drift_checked: bool = True) -> None:
+    if not findings and not drift_checked:
+        if security:
+            console.print("[bold green]✔ No security issues found.[/bold green]")
+        return
     if not findings:
         extra = ", and no security issues were found" if security else ""
         console.print(
@@ -691,6 +734,7 @@ include_k8s = __INCLUDE_K8S__  # also controls whether `hx check` verifies k8s/ 
 # timeout_minutes = 60   # timeout-minutes for generated jobs
 # paths_ignore = ["docs/**", "**/*.md"]  # skip CI when only these files change
 # paths = ["src/**", "tests/**"]         # run CI only for these files (replaces the monorepo filter)
+# workflow = "tests.yml"  # the CI workflow's file name in .github/workflows, if it isn't ci.yml
 #
 # [ci.action_shas]
 # "actions/checkout" = "<40-char-commit-sha>"
@@ -748,6 +792,7 @@ include_k8s = __INCLUDE_K8S__  # also controls whether `hx check` verifies k8s/ 
 # namespace = "production"
 # image = "my-app:latest"
 # port = 8000
+# run_as_user = 10001  # when the Dockerfile's USER is a name, not a UID
 # service_type = "ClusterIP"  # ClusterIP | NodePort | LoadBalancer
 #
 # [kubernetes.resources.requests]

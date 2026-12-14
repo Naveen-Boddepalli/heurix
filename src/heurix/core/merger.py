@@ -124,6 +124,85 @@ def _detect_layout(raw: str) -> tuple[int, int, int, bool]:
     return map_indent, seq_indent, offset, explicit_start
 
 
+def _strict_plain(value: Any) -> Any:
+    """Plain Python data for comparing parsed YAML, keeping the scalar's kind (`true` is not `1`)."""
+    if isinstance(value, dict):
+        return {str(k): _strict_plain(v) for k, v in value.items()}
+    if isinstance(value, (list, tuple)):
+        return [_strict_plain(v) for v in value]
+    for kind in (bool, int, float, str):
+        if isinstance(value, kind):
+            return (kind.__name__, value)
+    return value
+
+
+def _key_regions(node: CommentedMap, end: int) -> dict[Any, tuple[int, int]] | None:
+    """
+    The lines each key of a block mapping spans: from its key line up to the next key's line (or
+    `end`), so a region ends with the blank and comment lines between it and the next key.
+    None when the mapping can't be cut into lines (flow style, merge keys, keys sharing a line).
+    """
+    if node.fa.flow_style() or getattr(node, "merge", None) or not node.lc.data:
+        return None
+    starts = sorted((pos[0], key) for key, pos in node.lc.data.items())
+    lines = [line for line, _ in starts]
+    if len(set(lines)) != len(lines):
+        return None
+    regions = {}
+    for i, (line, key) in enumerate(starts):
+        regions[key] = (line, starts[i + 1][0] if i + 1 < len(starts) else end)
+    return regions
+
+
+def _content_end(lines: list[str], start: int, end: int) -> int:
+    """Where a key's region ends without its trailing blank and full-line comment lines."""
+    while end > start + 1 and (not lines[end - 1].strip() or lines[end - 1].lstrip().startswith("#")):
+        end -= 1
+    return end
+
+
+def _comment_text(lines: list[str]) -> list[str]:
+    return [line.strip() for line in lines if line.strip()]
+
+
+def _collect_splices(
+    orig: Any,
+    dump: Any,
+    orig_lines: list[str],
+    dump_lines: list[str],
+    orig_end: int,
+    dump_end: int,
+    splices: list[tuple[int, int, int, int]],
+) -> None:
+    """
+    Collect `(dump_start, dump_end, orig_start, orig_end)` line ranges where the dumped text of a
+    key can be replaced by its original text because the key's value is unchanged. Changed block
+    mappings are walked into. The blank and comment lines after a key come along only when their
+    comments are the same in both texts (the merge moves or drops comments around jobs it changes).
+    """
+    if not isinstance(orig, CommentedMap) or not isinstance(dump, CommentedMap):
+        return
+    orig_regions = _key_regions(orig, orig_end)
+    dump_regions = _key_regions(dump, dump_end)
+    if orig_regions is None or dump_regions is None:
+        return
+    for key, (d_start, d_end) in dump_regions.items():
+        if key not in orig_regions:
+            continue
+        o_start, o_end = orig_regions[key]
+        o_col, d_col = orig.lc.key(key)[1], dump.lc.key(key)[1]
+        if _strict_plain(orig[key]) != _strict_plain(dump[key]):
+            _collect_splices(orig[key], dump[key], orig_lines, dump_lines, o_end, d_end, splices)
+            continue
+        if o_col != d_col or orig_lines[o_start][:o_col].strip() or dump_lines[d_start][:d_col].strip():
+            continue
+        o_content, d_content = _content_end(orig_lines, o_start, o_end), _content_end(dump_lines, d_start, d_end)
+        if _comment_text(orig_lines[o_content:o_end]) == _comment_text(dump_lines[d_content:d_end]):
+            splices.append((d_start, d_end, o_start, o_end))
+        else:
+            splices.append((d_start, d_content, o_start, o_content))
+
+
 def _strip_parked_comments(node: Any, max_col: int) -> None:
     """
     Remove the full-line comments (indented no deeper than `max_col`) that ruamel parked at
@@ -386,10 +465,12 @@ def _reconcile_action_ref(existing_uses: Any, new_uses: Any, keep_existing: bool
 _RETIRED_GOLANGCI_STEP = ("run golangci-lint", "golangci/golangci-lint-action", "v1.57")
 
 
-# Python steps Heurix 0.6.0 and earlier generated even when they had nothing to run: a test step
+# Steps earlier Heurix versions generated that fail or have nothing to run: a Python test step
 # with no tests to collect (pytest and, since Python 3.12, unittest exit with status 5), a linter
-# the job never installed, an E2E step with no E2E tests. When the regenerated job has no such
-# step, an unedited old one is dropped: (step name, `run` pattern, reason).
+# the job never installed, an E2E step with no E2E tests, the release build in a Cargo
+# workspace's job, clippy with `-D warnings` in a project that doesn't run clippy, and a Node test
+# step whose script runs Playwright or Cypress (the E2E job runs it). When the regenerated job has
+# no such step, an unedited old one is dropped: (step name, `run` pattern, reason).
 _PY_PREFIX = r"(?:(?:uv run(?: --with pytest)?|poetry run|pipenv run) )?"
 _RETIRED_RUN_STEPS: tuple[tuple[str, re.Pattern[str], str], ...] = (
     (
@@ -406,6 +487,21 @@ _RETIRED_RUN_STEPS: tuple[tuple[str, re.Pattern[str], str], ...] = (
         "run e2e tests (playwright)",
         re.compile(rf"^{_PY_PREFIX}python -m pytest (?:tests/e2e|e2e|-k e2e)$"),
         "no Python end-to-end tests for it to collect",
+    ),
+    (
+        "run tests (node)",
+        re.compile(r"^(?:npm|pnpm|yarn) test$|^bun run test$"),
+        "the package's test script runs its end-to-end tests, which the E2E job runs with browsers set up",
+    ),
+    (
+        "lint code (rust)",
+        re.compile(r"^cargo clippy(?: --workspace --all-targets)? -- -D warnings$"),
+        "the project doesn't run clippy itself; add a clippy.toml or [lints.clippy] to get it back",
+    ),
+    (
+        "build (rust)",
+        re.compile(r"^cargo build --release$"),
+        "a Cargo workspace's job runs `cargo test --workspace`, which already compiles the code",
     ),
     (
         "install playwright browsers",
@@ -432,6 +528,16 @@ def _retired_generated_step_reason(step: Any) -> str | None:
                 "golangci-lint v1.57 can't lint current Go modules; add a golangci-lint v2 config to get a lint "
                 "step back"
             )
+    if (
+        isinstance(name, str)
+        and re.fullmatch(r"set up python(?: \S+)?", name)
+        and _normalize_step_uses(step) == "actions/setup-python"
+        and set(step) <= {"name", "uses", "with"}
+        and (not isinstance(with_cfg, (dict, CommentedMap)) or not set(with_cfg) - {"python-version"})
+    ):
+        # Kept only when the regenerated job has no setup-python step: a uv job, where
+        # setup-uv's python-version now installs Python.
+        return "setup-uv installs the Python version now"
     run = step.get("run")
     if not isinstance(run, str) or set(step) - {"name", "run", "env", "working-directory"}:
         return None
@@ -643,6 +749,8 @@ class SmartMerger:
 
         if not existing_docs or not new_docs:
             return new_content
+        # The merge changes the parsed tree in place, so keep an untouched copy for splicing.
+        original_doc = self.yaml.load(existing_content) if len(existing_docs) == 1 else None
 
         # Multi-document YAML path
         if len(existing_docs) > 1 or len(new_docs) > 1:
@@ -660,9 +768,77 @@ class SmartMerger:
         if "jobs" in new_doc and "jobs" in existing_doc:
             merged_doc = self._merge_github_workflow(existing_doc, new_doc, existing_content)
         else:
+            if _is_heurix_workflow(existing_content):
+                self._retire_run_as_non_root(existing_doc, new_doc)
             merged_doc = deep_merge_nodes(existing_doc, new_doc)
 
-        return self._dump(merged_doc, existing_content)
+        return self._splice_unchanged(original_doc, existing_content, self._dump(merged_doc, existing_content))
+
+    def _splice_unchanged(self, original_doc: Any, original: str, dumped: str) -> str:
+        """
+        Put back the original text of every mapping key whose value the merge left unchanged.
+
+        ruamel re-emits the whole file in one layout, so without this a job the merge never touched
+        could still change on disk: a second sequence indentation in the same file, a multi-line flow
+        list, `run :`, a whitespace-only line. Keys whose value changed are walked into, so only
+        the parts that really changed keep ruamel's layout. The result must parse to the same data
+        as `dumped`, or `dumped` is returned.
+        """
+        if not isinstance(original_doc, CommentedMap) or "\t" in original:
+            return dumped
+        try:
+            dumped_doc = self.yaml.load(dumped)
+        except Exception:
+            return dumped
+        if not isinstance(dumped_doc, CommentedMap):
+            return dumped
+        # Without the empty string after the final newline: it isn't a blank line of the last key.
+        orig_lines = original.replace("\r\n", "\n").removesuffix("\n").split("\n")
+        dump_lines = dumped.removesuffix("\n").split("\n")
+        splices: list[tuple[int, int, int, int]] = []
+        _collect_splices(original_doc, dumped_doc, orig_lines, dump_lines, len(orig_lines), len(dump_lines), splices)
+        if not splices:
+            return dumped
+        out = list(dump_lines)
+        for d_start, d_end, o_start, o_end in sorted(splices, reverse=True):
+            out[d_start:d_end] = orig_lines[o_start:o_end]
+        spliced = "\n".join(out)
+        if dumped.endswith("\n") and not spliced.endswith("\n"):
+            spliced += "\n"
+        try:
+            same = _strict_plain(self.yaml.load(spliced)) == _strict_plain(dumped_doc)
+        except Exception:
+            same = False
+        return spliced if same else dumped
+
+    def _retire_run_as_non_root(self, existing_doc: Any, new_doc: Any) -> None:
+        """
+        Drop the `runAsNonRoot: true` Heurix 0.6.0 put on every Deployment when the regenerated
+        one leaves it out because the image runs as root (or as a user name with no known UID).
+        The kubelet refuses to start such a pod, so keeping it would keep the Deployment broken.
+        """
+
+        def pod_security(doc: Any) -> Any:
+            if not isinstance(doc, (dict, CommentedMap)) or doc.get("kind") != "Deployment":
+                return None
+            node: Any = doc
+            for key in ("spec", "template", "spec", "securityContext"):
+                node = node.get(key) if isinstance(node, (dict, CommentedMap)) else None
+            return node if isinstance(node, (dict, CommentedMap)) else None
+
+        existing_sec = pod_security(existing_doc)
+        new_sec = pod_security(new_doc)
+        if existing_sec is None or new_sec is None or "runAsNonRoot" in new_sec:
+            return
+        if existing_sec.get("runAsNonRoot") is not True or "runAsUser" in existing_sec:
+            return
+        if self._key_has_inline_preserve(existing_sec, "runAsNonRoot"):
+            return
+        del existing_sec["runAsNonRoot"]
+        self.retired.append(
+            "spec.template.spec.securityContext.runAsNonRoot: removed (the image runs as root, so the "
+            "pod would never start; add a numeric USER to the Dockerfile or set [kubernetes] run_as_user)"
+        )
 
     def _dump(self, data: Any, existing_content: str, multi: bool = False) -> str:
         """Write merged YAML with the existing file's indentation and `---` start marker."""
@@ -778,6 +954,13 @@ class SmartMerger:
         retired_ids = set(renamed.values()) | removed
         sources = {job_id: (job_id if job_id in existing_jobs else renamed.get(job_id)) for job_id in new_jobs}
 
+        browser_dirs = {
+            _job_working_dir(job)
+            for job in new_jobs.values()
+            if isinstance(job, dict)
+            for step in job.get("steps") or []
+            if _normalize_step_name(step) in {"run e2e tests (playwright)", "run e2e tests (cypress)"}
+        }
         merged_jobs = CommentedMap()
         for job_id in self._job_order(existing_jobs, new_jobs, sources, retired_ids):
             source_id = sources.get(job_id) if job_id in new_jobs else None
@@ -786,7 +969,11 @@ class SmartMerger:
             elif source_id is not None:
                 # Update the generated job (or the job it was generated as before a rename)
                 merged_jobs[job_id] = self._merge_job(
-                    existing_jobs[source_id], new_jobs[job_id], raw_existing, job_id=str(job_id)
+                    existing_jobs[source_id],
+                    new_jobs[job_id],
+                    raw_existing,
+                    job_id=str(job_id),
+                    browser_tests=_job_working_dir(new_jobs[job_id]) in browser_dirs,
                 )
             else:
                 merged_jobs[job_id] = new_jobs[job_id]
@@ -1467,7 +1654,9 @@ class SmartMerger:
                 self.replaced.append(f"{path}.{key}: removed ({_brief(value)})")
         return merged if merged else None
 
-    def _merge_job(self, existing_job: Any, new_job: Any, raw_existing: str, job_id: str = "") -> Any:
+    def _merge_job(
+        self, existing_job: Any, new_job: Any, raw_existing: str, job_id: str = "", *, browser_tests: bool = False
+    ) -> Any:
         if not isinstance(existing_job, dict) or not isinstance(new_job, dict):
             return new_job
 
@@ -1585,6 +1774,8 @@ class SmartMerger:
         def _append_existing(ex_idx: int) -> None:
             step = existing_steps[ex_idx]
             reason = None if ex_idx in ex_to_new or ex_preserved[ex_idx] else _retired_generated_step_reason(step)
+            if reason and _normalize_step_name(step) == "run tests (node)" and not browser_tests:
+                reason = None
             if reason:
                 self.retired.append(f"jobs.{job_id}.steps['{step.get('name')}']: removed ({reason})")
                 return

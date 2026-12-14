@@ -213,7 +213,10 @@ edition = "2021"
 [dependencies]
 axum = "0.7"
 tokio = { version = "1", features = ["full"] }
-redis = "0.27"`,
+redis = "0.27"
+
+[lints.clippy]
+all = "warn"`,
       },
       {
         path: 'docker-compose.yml',

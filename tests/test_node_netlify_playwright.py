@@ -86,7 +86,7 @@ def test_node_version_from_netlify_toml(tmp_path: Path):
 def test_engines_win_over_netlify_toml(tmp_path: Path):
     repo = _node_repo(tmp_path, **{"netlify.toml": '[build.environment]\nNODE_VERSION = "24"\n'})
     pkg = json.loads((repo / "package.json").read_text(encoding="utf-8"))
-    pkg["engines"] = {"node": ">=22"}
+    pkg["engines"] = {"node": "^22"}
     (repo / "package.json").write_text(json.dumps(pkg), encoding="utf-8")
     node = _node(repo)
     assert (node.runtime_version, node.version_source) == ("22.x", "package.json (engines)")

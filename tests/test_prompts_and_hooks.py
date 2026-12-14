@@ -491,3 +491,157 @@ def test_hooks_idempotent_preserve_chmod_and_security(tmp_path: Path, monkeypatc
     assert perm_res.status == "error"
     assert perm_res.hook_path == (ro_hooks / "pre-commit").resolve()
     assert "Permission denied" in perm_res.message
+
+
+# ---------------------------------------------------------------------------
+# Rich fallback prompts (default install, questionary not installed)
+# ---------------------------------------------------------------------------
+
+import io  # noqa: E402
+import sys  # noqa: E402
+
+from rich.console import Console  # noqa: E402
+
+
+@pytest.fixture
+def rich_prompts(monkeypatch):
+    """Force the rich backend, capture its output, and script the user's typed answers."""
+    monkeypatch.setattr(prompts_mod, "_get_questionary", lambda: None)
+    monkeypatch.setattr(prompts_mod, "is_interactive_tty", lambda: True)
+    out = io.StringIO()
+    monkeypatch.setattr(prompts_mod, "console", Console(file=out, force_terminal=False, width=200))
+    answers: list[Any] = []
+
+    def _fake_input(*_args):
+        if not answers:
+            raise EOFError
+        answer = answers.pop(0)
+        if isinstance(answer, type) and issubclass(answer, BaseException):
+            raise answer
+        return answer
+
+    monkeypatch.setattr("builtins.input", _fake_input)
+
+    def _type(*typed: Any) -> io.StringIO:
+        answers[:] = list(typed)
+        out.seek(0)
+        out.truncate()
+        return out
+
+    return _type
+
+
+def test_rich_confirm_answers_defaults_and_retries(rich_prompts):
+    rich_prompts("n")
+    assert prompts_mod.prompt_e2e_split(["vitest"], ["playwright"]) is False
+    rich_prompts("")
+    assert prompts_mod.prompt_e2e_split(["vitest"], ["playwright"]) is True
+    rich_prompts("")
+    assert prompts_mod.prompt_k8s_generation(default=False) is False
+    out = rich_prompts("maybe", "y")
+    assert prompts_mod.prompt_install_hooks() is True
+    assert "Install an idempotent pre-commit hook" in out.getvalue()
+
+
+def test_rich_select_takes_shortcut_keys_case_insensitively(rich_prompts):
+    out = rich_prompts("")
+    assert prompts_mod.prompt_conflict_resolution("ci.yml") == "apply"
+    text = out.getvalue()
+    assert "a  Apply changes (non-destructive smart merge)" in text
+    assert "s  Skip file" in text
+    assert "Choose [a/d/b/s] (a):" in text
+
+    rich_prompts("D")
+    assert prompts_mod.prompt_conflict_resolution("ci.yml") == "diff"
+    out = rich_prompts("x", " b ")
+    assert prompts_mod.prompt_conflict_resolution("ci.yml") == "backup"
+    assert "Please enter one of: a, d, b, s" in out.getvalue()
+
+
+def test_rich_checkbox_selection_syntax(rich_prompts):
+    targets = _make_sample_targets()
+    services = _make_sample_services()
+
+    out = rich_prompts("")
+    assert prompts_mod.prompt_deployment_targets(targets) == targets
+    assert "1  vercel (vercel.json, project: my-vercel)" in out.getvalue()
+    assert "2  firebase (firebase.json, project: my-firebase)" in out.getvalue()
+
+    rich_prompts("none")
+    assert prompts_mod.prompt_deployment_targets(targets) == []
+    rich_prompts("2")
+    assert prompts_mod.prompt_deployment_targets(targets) == [targets[1]]
+    rich_prompts("2, 1")
+    assert prompts_mod.prompt_backing_services(services) == services
+    out = rich_prompts("9", "abc", "1")
+    assert prompts_mod.prompt_backing_services(services) == [services[0]]
+    assert out.getvalue().count("Enter numbers from 1 to 2, 'all' or 'none'.") == 2
+
+
+def test_rich_prompts_cancel_and_eof_keep_defaults(rich_prompts):
+    targets = _make_sample_targets()
+    services = _make_sample_services()
+
+    for interrupt in (KeyboardInterrupt, EOFError):
+        rich_prompts(interrupt)
+        assert prompts_mod.prompt_conflict_resolution("ci.yml") == "apply"
+        rich_prompts(interrupt)
+        assert prompts_mod.prompt_e2e_split(["vitest"], ["playwright"]) is True
+        rich_prompts(interrupt)
+        assert prompts_mod.prompt_k8s_generation(default=False) is False
+        rich_prompts(interrupt)
+        assert prompts_mod.prompt_install_hooks() is False
+        rich_prompts(interrupt)
+        assert prompts_mod.prompt_deployment_targets(targets) == targets
+        out = rich_prompts(interrupt)
+        assert prompts_mod.prompt_backing_services(services) == services
+    assert "Cancelled by user" not in out.getvalue()  # EOF is silent
+    out = rich_prompts(KeyboardInterrupt)
+    prompts_mod.prompt_install_hooks()
+    assert "Cancelled by user" in out.getvalue()
+
+
+def test_rich_prompts_print_brackets_literally(rich_prompts):
+    out = rich_prompts("s")
+    assert prompts_mod.prompt_conflict_resolution("k8s/[bold]app[/bold].yaml") == "skip"
+    assert "File 'k8s/[bold]app[/bold].yaml' already exists." in out.getvalue()
+
+
+@pytest.mark.parametrize(
+    ("answer", "expected"),
+    [
+        ("", [0, 1, 2]),
+        ("all", [0, 1, 2]),
+        ("A", [0, 1, 2]),
+        ("none", []),
+        ("-", []),
+        ("3,1", [0, 2]),
+        ("2 2  3", [1, 2]),
+        ("0", None),
+        ("4", None),
+        ("1,x", None),
+        ("1-2", None),
+    ],
+)
+def test_parse_selection(answer, expected):
+    assert prompts_mod._parse_selection(answer, 3) == expected
+
+
+def test_questionary_is_optional(monkeypatch):
+    monkeypatch.setattr(prompts_mod, "_questionary_checked", False)
+    monkeypatch.setattr(prompts_mod, "_questionary", None)
+    monkeypatch.setitem(sys.modules, "questionary", None)  # import now raises ImportError
+    assert prompts_mod._get_questionary() is None
+    assert prompts_mod.questionary is None
+
+
+def test_questionary_is_not_a_required_dependency():
+    if sys.version_info >= (3, 11):
+        import tomllib
+    else:
+        import tomli as tomllib
+
+    pyproject = tomllib.loads((Path(__file__).resolve().parents[1] / "pyproject.toml").read_text())
+    required = " ".join(pyproject["project"]["dependencies"])
+    assert "questionary" not in required
+    assert any(dep.startswith("questionary") for dep in pyproject["project"]["optional-dependencies"]["interactive"])

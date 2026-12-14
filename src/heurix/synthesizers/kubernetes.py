@@ -270,6 +270,40 @@ def _resolve_probe(
     return probe
 
 
+# UIDs of the non-root users that common base images create.
+_KNOWN_USER_UIDS = {"node": 1000, "nobody": 65534, "nonroot": 65532, "www-data": 33, "nginx": 101}
+# Directories a base image's server writes to at run time, besides /tmp.
+_IMAGE_WRITABLE_DIRS = (("nginx", ("/var/cache/nginx", "/var/run")),)
+
+
+def _image_uid(user: str | None, base_image: str) -> int | None:
+    """
+    The non-root UID a container runs as, or None for root or a user Heurix can't map to a UID.
+
+    `USER 1000` and `USER app:app`-style names of known images count; so do distroless and
+    Chainguard `:nonroot` images, which run as 65532 without a USER line.
+    """
+    if user is None:
+        tag = base_image.rsplit(":", 1)[-1] if ":" in base_image.rsplit("/", 1)[-1] else ""
+        return 65532 if "nonroot" in tag else None
+    name = user.split(":", 1)[0].strip()
+    if name.isdigit():
+        return int(name) or None
+    return _KNOWN_USER_UIDS.get(name)
+
+
+def _writable_dirs(base_image: str) -> list[str]:
+    image = base_image.lower().rsplit("/", 1)[-1]
+    for marker, dirs in _IMAGE_WRITABLE_DIRS:
+        if image.startswith(marker):
+            return list(dirs)
+    return []
+
+
+def _volume_name(path: str) -> str:
+    return path.strip("/").replace("/", "-") or "root"
+
+
 class KubernetesSynthesizer(BaseSynthesizer):
     @property
     def name(self) -> str:
@@ -290,16 +324,19 @@ class KubernetesSynthesizer(BaseSynthesizer):
         # nothing builds.
         if not context.containers and not has_explicit_k8s_policy:
             return {}
+        if context.k8s_skip_reason and not has_explicit_k8s_policy:
+            return {}
 
         app_name = context.repo_name.lower().replace("_", "-")
         primary = context.get_primary_language()
         profile = _resolve_k8s_profile(primary)
         is_streamlit = bool(primary and primary.framework and primary.framework.strip().lower() == "streamlit")
 
-        dockerfile_port = next(
-            (c.exposed_ports[0] for c in context.containers if c.exposed_ports),
-            None,
+        app_container = next(
+            (c for c in context.containers if c.exposed_ports),
+            context.containers[0] if context.containers else None,
         )
+        dockerfile_port = app_container.exposed_ports[0] if app_container and app_container.exposed_ports else None
         if k8s_policy.port is not None:
             port = k8s_policy.port
         elif is_streamlit:
@@ -399,11 +436,32 @@ class KubernetesSynthesizer(BaseSynthesizer):
         templates_dir: str | None = policy.engine.templates_dir
         namespace: str | None = k8s_policy.namespace
 
+        run_as_user = (
+            k8s_policy.run_as_user
+            if k8s_policy.run_as_user is not None
+            else _image_uid(app_container.user, app_container.base_image)
+            if app_container
+            else None
+        )
+        pod_security: dict[str, Any] = {}
+        if run_as_user:
+            # runAsNonRoot needs a numeric user to check, or the kubelet refuses to start the pod.
+            pod_security = {"runAsNonRoot": True, "runAsUser": run_as_user}
+        pod_security["seccompProfile"] = {"type": "RuntimeDefault"}
+        if port < 1024:
+            # Ports below 1024 need root or NET_BIND_SERVICE; this safe sysctl opens them to any user.
+            pod_security["sysctls"] = [{"name": "net.ipv4.ip_unprivileged_port_start", "value": "0"}]
+        # The root filesystem is read-only, so give the app writable scratch directories.
+        writable = ["/tmp", *_writable_dirs(app_container.base_image if app_container else "")]
+        container_vm["volumeMounts"] = [{"name": _volume_name(path), "mountPath": path} for path in writable]
+
         deployment_vm: dict[str, Any] = {
             "app_name": app_name,
             "namespace": namespace,
             "replicas": k8s_policy.replicas,
             "container": container_vm,
+            "pod_security_context": pod_security,
+            "volumes": [{"name": _volume_name(path), "emptyDir": {}} for path in writable],
         }
         service_vm: dict[str, Any] = {
             "app_name": app_name,

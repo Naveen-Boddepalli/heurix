@@ -8,11 +8,14 @@ import json
 import re
 import sys
 from collections.abc import Sequence
+from pathlib import Path
 from typing import Any
 
 from heurix.core.context import LanguageContext, MonorepoPackage, ProjectContext, ServiceRequirement
+from heurix.core.drift import WorkspaceCoverage
 from heurix.core.indexer import RepoIndexer
 from heurix.core.monorepo import discover_monorepo_topology
+from heurix.core.versions import satisfies_range
 from heurix.detectors.base import BaseDetector
 from heurix.detectors.python_detector import _extract_pg_credentials
 
@@ -38,6 +41,29 @@ _TYPEORM_POSTGRES_RE = re.compile(
     re.IGNORECASE,
 )
 _ENGINE_MAJOR_RE = re.compile(r"(?:>=|\^|~|=|<=|<|>)?\s*v?(\d+)")
+# A bare version in `engines.node` ("18", "v18.12", "18.x") is an exact pin, not a range.
+_EXACT_ENGINE_RE = re.compile(r"^\s*=?\s*v?\d+(?:\.(?:\d+|x|\*))*\s*$", re.IGNORECASE)
+# LTS lines tried, newest first, when the default does not satisfy an engines range.
+_NODE_LTS_MAJORS = (26, 24, 22, 20, 18, 16, 14, 12)
+_ROOT_VERSION_FILES = (".nvmrc", ".node-version", ".tool-versions")
+# Directory names that hold test fixtures and demo apps rather than packages to ship.
+_FIXTURE_DIRS = frozenset(
+    {
+        "__tests__",
+        "__fixtures__",
+        "__mocks__",
+        "fixtures",
+        "fixture",
+        "test",
+        "tests",
+        "e2e",
+        "playground",
+        "playgrounds",
+    }
+)
+# Above this many packages, a workspace gets one job that runs every package's scripts.
+WORKSPACE_JOB_THRESHOLD = 15
+_SCRIPT_KINDS = ("test", "build", "lint")
 _ROOT_INDICATORS = (
     "package.json",
     ".nvmrc",
@@ -116,6 +142,31 @@ def _extract_engines_node_matrix(engine_spec: Any) -> list[str]:
     return versions if len(versions) >= 2 else []
 
 
+def _node_version_for_engines(engine_spec: str) -> str | None:
+    """
+    The Node.js line to set up for an `engines.node` value.
+
+    An exact pin ("18") stays as it is. A range (">=16.9.0") gets the default
+    line when the default satisfies it, otherwise the newest LTS line that does,
+    so CI does not run on the oldest, often end-of-life, version the range allows.
+    Falls back to the first version named when no LTS line fits or the range
+    cannot be parsed.
+    """
+    first = re.search(r"(\d+)", engine_spec)
+    if first is None:
+        return None
+    minimum = f"{first.group(1)}.x"
+    if _EXACT_ENGINE_RE.match(engine_spec):
+        return minimum
+    default_major = DEFAULT_NODE_VERSION.split(".", 1)[0]
+    if satisfies_range(default_major, engine_spec):
+        return DEFAULT_NODE_VERSION
+    for major in _NODE_LTS_MAJORS:
+        if satisfies_range(str(major), engine_spec):
+            return f"{major}.x"
+    return minimum
+
+
 def _matches_scope(rel_path: str, base_dir: str, exclude_dirs: Sequence[str] = ()) -> bool:
     if base_dir != ".":
         return rel_path.startswith(f"{base_dir}/")
@@ -158,7 +209,10 @@ def _has_real_postgres_adapter(
 def _package_manager_spec_file(
     indexer: RepoIndexer, base_dir: str, pkg_data: dict[str, Any], package_manager: str
 ) -> str | None:
-    """Return the package.json (local, then repo root) whose `packageManager` pins `package_manager`."""
+    """
+    The package.json (local, then repo root) whose `packageManager` pins `package_manager`; for
+    Bun, also a `.bun-version` or a `.tool-versions` with a `bun` line.
+    """
     prefix = f"{package_manager}@"
     local_spec = pkg_data.get("packageManager")
     if isinstance(local_spec, str) and local_spec.strip().startswith(prefix):
@@ -171,6 +225,16 @@ def _package_manager_spec_file(
         root_spec = root_data.get("packageManager") if isinstance(root_data, dict) else None
         if isinstance(root_spec, str) and root_spec.strip().startswith(prefix):
             return "package.json"
+    if package_manager == "bun":
+        # oven-sh/setup-bun reads `bun-version-file` from these too.
+        for directory in dict.fromkeys((base_dir, ".")):
+            if indexer.has_file(_join(directory, ".bun-version")):
+                return _join(directory, ".bun-version")
+            tool_versions = _join(directory, ".tool-versions")
+            if indexer.has_file(tool_versions) and re.search(
+                r"^bun\s+\S", indexer.read_text(tool_versions) or "", re.MULTILINE
+            ):
+                return tool_versions
     return None
 
 
@@ -231,6 +295,50 @@ def _detect_node_unit_runner(
     return None
 
 
+# `bun test`, `bunx tsc`, `deno test` as a command of a script (at its start or after `&&`, `;`,
+# `|` and env assignments), not a path such as `scripts/bun-check.js`.
+_RUNTIME_CMD_RE = re.compile(r"(?:^|&&|\|\||[;|(])\s*(?:[A-Za-z_][A-Za-z0-9_]*=\S*\s+)*(bunx?|deno)(?=\s|$)")
+
+
+def _script_runtimes(
+    indexer: RepoIndexer, base_dir: str, pkg_data: dict[str, Any], package_manager: str, scripts: Sequence[str]
+) -> dict[str, str]:
+    """
+    Runtimes the scripts the job runs call (`bun`, `deno`) that its package manager doesn't set
+    up, with the version file their setup action reads ("" for none).
+    """
+    found: dict[str, str] = {}
+    for script in scripts:
+        for match in _RUNTIME_CMD_RE.finditer(script):
+            runtime = "bun" if match[1] in ("bun", "bunx") else "deno"
+            if runtime == package_manager or runtime in found:
+                continue
+            if runtime == "bun":
+                found[runtime] = _package_manager_spec_file(indexer, base_dir, pkg_data, "bun") or ""
+            else:
+                found[runtime] = next(
+                    (
+                        path
+                        for directory in dict.fromkeys((base_dir, "."))
+                        for path in (_join(directory, ".dvmrc"), _join(directory, ".tool-versions"))
+                        if indexer.has_file(path)
+                        and (
+                            path.endswith(".dvmrc")
+                            or re.search(r"^deno\s+\S", indexer.read_text(path) or "", re.MULTILINE)
+                        )
+                    ),
+                    "",
+                )
+    return found
+
+
+# package.json scripts that run the E2E suite, most specific first.
+_E2E_SCRIPT_KEYS = {
+    "playwright": ("test:e2e", "e2e", "test:playwright", "playwright"),
+    "cypress": ("test:e2e", "e2e", "test:cypress", "cypress"),
+}
+
+
 def _detect_node_e2e_runner(
     indexer: RepoIndexer,
     base_dir: str,
@@ -258,17 +366,15 @@ def _detect_node_e2e_runner(
 
     if has_playwright:
         e2e_runner = "playwright"
-        priority_keys = ("test:e2e", "e2e", "test:playwright", "playwright")
         default_subcmd = "playwright test"
     elif has_cypress:
         e2e_runner = "cypress"
-        priority_keys = ("test:e2e", "e2e", "test:cypress", "cypress")
         default_subcmd = "cypress run"
     else:
         return None, None
 
     e2e_cmd: str | None = None
-    for key in priority_keys:
+    for key in _E2E_SCRIPT_KEYS[e2e_runner]:
         val = scripts.get(key)
         if isinstance(val, str) and val.strip():
             e2e_cmd = f"{package_manager} run {key}"
@@ -305,6 +411,44 @@ _PW_BROWSER_ORDER = (
 )
 
 
+def _strip_js_comments(text: str) -> str:
+    """
+    JavaScript/TypeScript source without `//` and `/* */` comments, keeping string literals
+    (so `'http://localhost'` survives). Playwright configs often keep the default projects
+    commented out, and those browsers aren't launched.
+    """
+    out: list[str] = []
+    i, n = 0, len(text)
+    quote: str | None = None
+    while i < n:
+        ch = text[i]
+        if quote:
+            out.append(ch)
+            if ch == "\\" and i + 1 < n:
+                out.append(text[i + 1])
+                i += 2
+                continue
+            if ch == quote:
+                quote = None
+            i += 1
+            continue
+        if ch in "'\"`":
+            quote = ch
+            out.append(ch)
+            i += 1
+        elif text.startswith("//", i):
+            end = text.find("\n", i)
+            i = n if end == -1 else end
+        elif text.startswith("/*", i):
+            end = text.find("*/", i + 2)
+            i = n if end == -1 else end + 2
+            out.append(" ")
+        else:
+            out.append(ch)
+            i += 1
+    return "".join(out)
+
+
 def _device_browser(device: str) -> str:
     """Playwright device descriptor name -> the browser it runs on."""
     lowered = device.lower()
@@ -338,7 +482,7 @@ def _detect_playwright_browsers(
     for path in sources:
         if not indexer.has_file(path):
             continue
-        text = indexer.read_text(path) or ""
+        text = _strip_js_comments(indexer.read_text(path) or "")
         named.update(_PW_BROWSER_NAME_RE.findall(text))
         named.update(_device_browser(d) for d in _PW_DEVICE_RE.findall(text))
         launched.update(_PW_LAUNCH_RE.findall(text))
@@ -415,15 +559,24 @@ class NodeDetector(BaseDetector):
         node_engine = engines_raw.get("node") if isinstance(engines_raw, dict) else None
         matrix_versions = _extract_engines_node_matrix(node_engine)
 
+        version_range: str | None = None
         if version_source == "default":
             if matrix_versions:
                 node_version = matrix_versions[-1]
                 version_source = "package.json (engines)"
-            elif node_engine:
-                match = re.search(r"(\d+)", str(node_engine))
-                if match:
-                    node_version = f"{match.group(1)}.x"
-                    version_source = "package.json (engines)"
+                version_range = str(node_engine)
+            elif base_dir != "." and root_version_source in _ROOT_VERSION_FILES:
+                # A version file at the workspace root (.nvmrc, .tool-versions)
+                # names the toolchain every package runs on; a package's own
+                # engines range only says which versions it accepts.
+                node_version = root_version
+                version_source = root_version_source
+                if node_engine:
+                    version_range = str(node_engine)
+            elif node_engine and (engine_version := _node_version_for_engines(str(node_engine))) is not None:
+                node_version = engine_version
+                version_source = "package.json (engines)"
+                version_range = str(node_engine)
             elif (netlify_version := _netlify_node_version(indexer, base_dir)) is not None:
                 node_version = netlify_version
                 version_source = "netlify.toml"
@@ -592,9 +745,37 @@ class NodeDetector(BaseDetector):
         e2e_test_runner, e2e_cmd = _detect_node_e2e_runner(indexer, base_dir, deps, scripts, package_manager)
         if e2e_test_runner:
             context.add_explain(f"Detected E2E Test Runner{scope_label}: {e2e_test_runner} ({e2e_cmd})")
+        test_script = scripts.get("test")
+        if (
+            test_cmd
+            and e2e_test_runner
+            and e2e_cmd
+            and isinstance(test_script, str)
+            and re.search(rf"(?:^|\s){e2e_test_runner}\s+(?:test|run)\b", test_script.lower())
+        ):
+            # The `test` script runs the E2E suite (FastAPI template: `bunx playwright test`). The
+            # unit-test job has no browsers, so the E2E job runs it instead.
+            if any(op in test_script for op in ("&&", "||", ";", "|")) or not any(
+                isinstance(scripts.get(key), str) and scripts[key].strip() for key in _E2E_SCRIPT_KEYS[e2e_test_runner]
+            ):
+                e2e_cmd = test_cmd
+            context.add_explain(
+                f"The test script{scope_label} runs {e2e_test_runner}: it runs in the E2E job, which "
+                "sets up browsers, instead of the unit-test step"
+            )
+            test_cmd = None
         playwright_browsers = (
             _detect_playwright_browsers(indexer, base_dir, scripts, e2e_cmd) if e2e_test_runner == "playwright" else []
         )
+        run_scripts = [
+            scripts[kind]
+            for kind, cmd in (("test", test_cmd), ("build", build_cmd), ("lint", lint_cmd))
+            if cmd and isinstance(scripts.get(kind), str)
+        ]
+        extra_runtimes = _script_runtimes(indexer, base_dir, pkg_data, package_manager, run_scripts)
+        for runtime, version_file in extra_runtimes.items():
+            via = f" (version from {version_file})" if version_file else ""
+            context.add_explain(f"Scripts{scope_label} call {runtime}: the job sets it up{via}")
         if playwright_browsers:
             context.add_explain(f"Detected Playwright browsers{scope_label}: {', '.join(playwright_browsers)}")
 
@@ -602,6 +783,7 @@ class NodeDetector(BaseDetector):
             language="node",
             runtime_version=node_version,
             version_source=version_source,
+            version_range=version_range,
             package_manager=package_manager,
             install_cmd=install_cmd,
             build_cmd=build_cmd,
@@ -618,6 +800,7 @@ class NodeDetector(BaseDetector):
             cache_dependency_path=cache_dependency_path,
             package_manager_spec_file=package_manager_spec_file,
             is_workspace_root=is_workspace_root,
+            extra_runtimes=extra_runtimes,
         )
 
         if add_language_ctx:
@@ -633,6 +816,7 @@ class NodeDetector(BaseDetector):
                     package_manager=package_manager,
                     runtime_version=node_version,
                     version_source=version_source,
+                    version_range=version_range,
                     install_cmd=install_cmd,
                     build_cmd=build_cmd,
                     test_cmd=test_cmd,
@@ -645,6 +829,7 @@ class NodeDetector(BaseDetector):
                     cache_dependency_path=cache_dependency_path,
                     package_manager_spec_file=package_manager_spec_file,
                     matrix_versions=list(matrix_versions),
+                    extra_runtimes=dict(extra_runtimes),
                 )
             )
 
@@ -689,6 +874,7 @@ class NodeDetector(BaseDetector):
 
         if has_root_indicators:
             is_ws_root = bool(has_ws_marker and len(node_sub_dirs) > 0)
+            first_member = len(context.monorepo_packages)
             root_ctx = self._analyze_node_dir(
                 indexer,
                 context,
@@ -711,6 +897,9 @@ class NodeDetector(BaseDetector):
                     add_language_ctx=False,
                     add_monorepo_pkg=True,
                 )
+            if is_ws_root:
+                self._shape_workspace(indexer, context, root_ctx, first_member)
+                _add_workspace_dep_builds(indexer, context, root_ctx.package_manager, node_sub_dirs, first_member)
         else:
             for idx, sub_dir in enumerate(node_sub_dirs):
                 self._analyze_node_dir(
@@ -721,3 +910,221 @@ class NodeDetector(BaseDetector):
                     add_monorepo_pkg=True,
                     is_workspace_root=None,
                 )
+
+    def _shape_workspace(
+        self,
+        indexer: RepoIndexer,
+        context: ProjectContext,
+        root_ctx: LanguageContext,
+        first_member: int,
+    ) -> None:
+        """
+        Decide which jobs a Node workspace gets.
+
+        Test fixtures and packages with no test, build or lint script get no job. A large
+        workspace gets one root job that runs each script across the packages; a smaller one
+        keeps a job per package, plus a root job when the root package has scripts of its own
+        (a library at the root of its own workspace, as in Hono).
+        """
+        members: list[MonorepoPackage] = []
+        fixtures: list[str] = []
+        idle: list[str] = []
+        for pkg in context.monorepo_packages[first_member:]:
+            if pkg.language != "node":
+                continue
+            if _is_fixture_package(indexer, pkg.path):
+                fixtures.append(pkg.path)
+            elif not (pkg.test_cmd or pkg.build_cmd or pkg.lint_cmd or pkg.e2e_cmd):
+                idle.append(pkg.path)
+            else:
+                members.append(pkg)
+        dropped = set(fixtures) | set(idle)
+        if dropped:
+            context.monorepo_packages = [
+                p
+                for i, p in enumerate(context.monorepo_packages)
+                if i < first_member or p.language != "node" or p.path not in dropped
+            ]
+        if fixtures:
+            context.add_explain(
+                f"Skipped {len(fixtures)} private test fixture or playground package(s), e.g. {fixtures[0]}"
+            )
+        if idle:
+            context.add_explain(f"Skipped {len(idle)} package(s) with no test, build or lint script, e.g. {idle[0]}")
+        if not members:
+            return
+
+        root = Path(indexer.root)
+        pm = root_ctx.package_manager
+        own_cmds = {kind: getattr(root_ctx, f"{kind}_cmd") for kind in _SCRIPT_KINDS}
+        orchestrated = {
+            kind for kind, cmd in own_cmds.items() if cmd and WorkspaceCoverage.delegates_to_members(root, cmd)
+        }
+
+        if len(members) > WORKSPACE_JOB_THRESHOLD:
+            root_cmds = _workspace_commands(pm, members, own_cmds, orchestrated)
+            if root_cmds is not None:
+                in_root = [p for p in members if not p.e2e_cmd]
+                for pkg in in_root:
+                    pkg.in_root_job = True
+                root_ctx.test_cmd = root_cmds["test"]
+                root_ctx.build_cmd = root_cmds["build"]
+                root_ctx.lint_cmd = root_cmds["lint"]
+                root_ctx.runs_workspace = True
+                context.add_explain(
+                    f"Workspace has {len(members)} packages: one root job runs their scripts "
+                    f"({', '.join(c for c in root_cmds.values() if c)})"
+                )
+                return
+            context.add_explain(
+                f"Workspace has {len(members)} packages, but {pm} has no command that runs a script in "
+                "every package and the root scripts don't orchestrate them; keeping a job per package"
+            )
+
+        own = [kind for kind, cmd in own_cmds.items() if cmd and kind not in orchestrated]
+        if own:
+            # The root is a package too: test it, but leave the members to their own jobs.
+            for kind in orchestrated:
+                setattr(root_ctx, f"{kind}_cmd", None)
+            root_ctx.is_workspace_root = False
+            context.add_explain(
+                f"Workspace root has its own {', '.join(own)} script(s): it gets a job alongside the packages"
+            )
+
+
+_DEP_FIELDS = ("dependencies", "devDependencies", "optionalDependencies")
+
+
+def _workspace_dep_build_cmd(pm: str, pkg_name: str, deps: Sequence[tuple[str, str]]) -> str | None:
+    """
+    The command that builds `deps` ((name, path) in build order) before `pkg_name` is tested,
+    run from the repository root. pnpm finds and orders them itself.
+    """
+    if not deps:
+        return None
+    if pm == "pnpm":
+        return f'pnpm --filter "{pkg_name}^..." run build'
+    if pm == "yarn":
+        return " && ".join(f"yarn workspace {name} run build" for name, _ in deps)
+    if pm == "bun":
+        return " && ".join(f"bun --cwd {path} run build" for _, path in deps)
+    return " && ".join(f"npm run build -w {path}" for _, path in deps)
+
+
+def _add_workspace_dep_builds(
+    indexer: RepoIndexer,
+    context: ProjectContext,
+    pm: str,
+    node_dirs: Sequence[str],
+    first_member: int,
+) -> None:
+    """
+    Give each package with a job of its own a step that builds the workspace packages it
+    imports, when any of them (or what they import) has a `build` script.
+
+    A workspace package's `main` / `exports` usually point at build output (Hono's adapters
+    import the root `hono`, whose exports are in `dist/`), so testing a package before its
+    workspace dependencies are built fails with "Cannot find module". pnpm resolves only
+    `workspace:` specs to workspace packages; npm, yarn and bun link any dependency whose name
+    a workspace package has.
+    """
+    manifests: dict[str, tuple[str, list[str], bool]] = {}  # name -> (path, workspace deps, has build)
+    raw: dict[str, dict[str, Any]] = {}
+    for path in [".", *node_dirs]:
+        try:
+            data = json.loads(indexer.read_text(_join(path, "package.json")) or "{}")
+        except ValueError:
+            continue
+        name = data.get("name") if isinstance(data, dict) else None
+        if isinstance(name, str) and name and name not in raw:
+            raw[name] = {"path": path, "data": data}
+    for name, entry in raw.items():
+        data = entry["data"]
+        deps: list[str] = []
+        for field in _DEP_FIELDS:
+            section = data.get(field)
+            if not isinstance(section, dict):
+                continue
+            for dep, spec in section.items():
+                if dep == name or dep not in raw or dep in deps:
+                    continue
+                if pm == "pnpm" and not str(spec).startswith("workspace:"):
+                    continue
+                deps.append(dep)
+        scripts = data.get("scripts")
+        has_build = isinstance(scripts, dict) and isinstance(scripts.get("build"), str)
+        manifests[name] = (entry["path"], deps, has_build)
+
+    by_path = {path: name for name, (path, _, _) in manifests.items()}
+
+    def build_order(name: str) -> list[str]:
+        order: list[str] = []
+        seen = {name}
+
+        def visit(dep: str) -> None:
+            if dep in seen:
+                return
+            seen.add(dep)
+            for sub in manifests[dep][1]:
+                visit(sub)
+            order.append(dep)
+
+        for dep in manifests[name][1]:
+            visit(dep)
+        return [dep for dep in order if manifests[dep][2]]
+
+    for pkg in context.monorepo_packages[first_member:]:
+        if pkg.language != "node" or pkg.in_root_job or pkg.path not in by_path:
+            continue
+        name = by_path[pkg.path]
+        deps = build_order(name)
+        pkg.deps_build_cmd = _workspace_dep_build_cmd(pm, name, [(dep, manifests[dep][0]) for dep in deps])
+        if pkg.deps_build_cmd:
+            context.add_explain(
+                f"{pkg.path} imports workspace package(s) with a build script ({', '.join(deps)}): "
+                "its job builds them first"
+            )
+
+
+def _is_fixture_package(indexer: RepoIndexer, path: str) -> bool:
+    """A package under node_modules/, or a private one in a fixture or playground directory."""
+    parts = path.split("/")
+    if "node_modules" in parts:
+        return True
+    if not any(part.lower() in _FIXTURE_DIRS for part in parts):
+        return False
+    try:
+        data = json.loads(indexer.read_text(_join(path, "package.json")) or "{}")
+    except ValueError:
+        return False
+    return isinstance(data, dict) and data.get("private") is True
+
+
+def _workspace_commands(
+    pm: str,
+    members: Sequence[MonorepoPackage],
+    own_cmds: dict[str, str | None],
+    orchestrated: set[str],
+) -> dict[str, str | None] | None:
+    """
+    Root commands that run each script kind across the workspace, or None when the package
+    manager can't. pnpm and npm skip packages without the script (`--if-present`) and add the
+    root's own script with `--include-workspace-root`; yarn and bun rely on root scripts that
+    already orchestrate the workspace (turbo, nx, `yarn workspaces foreach`).
+    """
+    cmds: dict[str, str | None] = {}
+    for kind in _SCRIPT_KINDS:
+        root_cmd = own_cmds.get(kind)
+        if not any(getattr(p, f"{kind}_cmd") for p in members):
+            cmds[kind] = root_cmd
+            continue
+        include_root = " --include-workspace-root" if root_cmd and kind not in orchestrated else ""
+        if pm == "pnpm":
+            cmds[kind] = f"pnpm -r --if-present{include_root} run {kind}"
+        elif pm == "npm":
+            cmds[kind] = f"npm run {kind} --workspaces --if-present{include_root}"
+        elif root_cmd and kind in orchestrated:
+            cmds[kind] = root_cmd
+        else:
+            return None
+    return cmds

@@ -19,9 +19,7 @@ spec:
         app: {{ app_name | yaml_scalar }}
     spec:
       securityContext:
-        runAsNonRoot: true
-        seccompProfile:
-          type: RuntimeDefault
+{{ pod_security_context | yaml_block(indent=8) }}
       containers:
         - name: {{ container.name | yaml_scalar }}
           image: {{ container.image | yaml_scalar }}
@@ -53,4 +51,12 @@ spec:
 {% if container.envFrom %}
           envFrom:
 {{ container.envFrom | yaml_block(indent=12) }}
+{% endif %}
+{% if container.volumeMounts %}
+          volumeMounts:
+{{ container.volumeMounts | yaml_block(indent=12) }}
+{% endif %}
+{% if volumes %}
+      volumes:
+{{ volumes | yaml_block(indent=8) }}
 {% endif %}

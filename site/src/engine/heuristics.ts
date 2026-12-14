@@ -568,6 +568,85 @@ function detectPython(indexer: VirtualRepoIndexer, context: ProjectContext): voi
   context.languages.push(lang);
 }
 
+// Mirrors node_detector._node_version_for_engines: an exact engines pin stays, a range gets
+// the default line when it allows it, else the newest LTS line inside it, else its minimum.
+const DEFAULT_NODE_MAJOR = 24;
+const NODE_LTS_MAJORS = [26, 24, 22, 20, 18, 16, 14, 12];
+type VersionParts = [number | null, number | null, number | null];
+
+function parseVersionParts(raw: string): VersionParts | null {
+  const m = raw.trim().match(/^v?(\d+)(?:\.(\d+|x|\*))?(?:\.(\d+|x|\*))?/);
+  if (!m) return null;
+  const parts = [m[1], m[2], m[3]].map((g) => (g !== undefined && /^\d+$/.test(g) ? Number(g) : null)) as VersionParts;
+  const wildcard = parts.indexOf(null);
+  if (wildcard >= 0) for (let i = wildcard; i < 3; i++) parts[i] = null;
+  return parts;
+}
+
+function compareVersions(a: number[], b: number[]): number {
+  for (let i = 0; i < 3; i++) if (a[i] !== b[i]) return a[i] < b[i] ? -1 : 1;
+  return 0;
+}
+
+function comparatorHolds(op: string, ver: string, found: number[]): boolean | null {
+  const parts = parseVersionParts(ver);
+  if (!parts || parts[0] === null) return null;
+  const [major, minor] = parts;
+  const lower = parts.map((p) => p ?? 0);
+  const nextMinorOrMajor = minor === null ? [major + 1, 0, 0] : [major, minor + 1, 0];
+  const exact = parts.every((p, i) => p === null || found[i] === p);
+  switch (op) {
+    case '':
+    case '=':
+    case '==':
+      return exact;
+    case '!=':
+      return !exact;
+    case '>=':
+      return compareVersions(found, lower) >= 0;
+    case '>':
+      return parts.includes(null) ? compareVersions(found, nextMinorOrMajor) >= 0 : compareVersions(found, lower) > 0;
+    case '<=':
+      return parts.includes(null) ? compareVersions(found, nextMinorOrMajor) < 0 : compareVersions(found, lower) <= 0;
+    case '<':
+      return compareVersions(found, lower) < 0;
+    case '^': {
+      const upper = major > 0 || minor === null ? [major + 1, 0, 0] : [0, minor + 1, 0];
+      return compareVersions(found, lower) >= 0 && compareVersions(found, upper) < 0;
+    }
+    case '~':
+      return compareVersions(found, lower) >= 0 && compareVersions(found, nextMinorOrMajor) < 0;
+    default:
+      return null;
+  }
+}
+
+function majorSatisfies(major: number, spec: string): boolean {
+  const found = [major, Infinity, Infinity];
+  return spec.split('||').some((rawBranch) => {
+    let branch = rawBranch.trim();
+    const hyphen = branch.match(/^(\S+)\s+-\s+(\S+)$/);
+    if (hyphen) branch = `>=${hyphen[1]} <=${hyphen[2]}`;
+    branch = branch.replace(/,/g, ' ').replace(/(>=|<=|==|!=|\^|~|>|<|=)\s+/g, '$1');
+    const tokens = branch.split(/\s+/).filter(Boolean);
+    if (tokens.length === 0) return false;
+    return tokens.every((token) => {
+      const m = token.match(/^(>=|<=|==|!=|\^|~|>|<|=)?\s*(v?\d+(?:\.(?:\d+|x|\*))*)$/);
+      return m !== null && comparatorHolds(m[1] ?? '', m[2], found) === true;
+    });
+  });
+}
+
+function nodeVersionForEngines(spec: string): string | null {
+  const first = spec.match(/(\d+)/);
+  if (!first) return null;
+  const minimum = `${first[1]}.x`;
+  if (/^\s*=?\s*v?\d+(?:\.(?:\d+|x|\*))*\s*$/i.test(spec)) return minimum;
+  if (majorSatisfies(DEFAULT_NODE_MAJOR, spec)) return `${DEFAULT_NODE_MAJOR}.x`;
+  const lts = NODE_LTS_MAJORS.find((major) => majorSatisfies(major, spec));
+  return lts !== undefined ? `${lts}.x` : minimum;
+}
+
 function detectNode(indexer: VirtualRepoIndexer, context: ProjectContext): void {
   const indicators = ['package.json', '.nvmrc', '.node-version', 'pnpm-lock.yaml', 'yarn.lock', 'bun.lockb'];
   if (!indicators.some((f) => indexer.hasFile(f))) return;
@@ -606,9 +685,9 @@ function detectNode(indexer: VirtualRepoIndexer, context: ProjectContext): void 
 
   const engines = pkgData.engines as Record<string, string> | undefined;
   if (versionSource === 'default' && engines?.node) {
-    const m = String(engines.node).match(/(\d+)/);
-    if (m) {
-      nodeVersion = `${m[1]}.x`;
+    const engineVersion = nodeVersionForEngines(String(engines.node));
+    if (engineVersion) {
+      nodeVersion = engineVersion;
       versionSource = 'package.json (engines)';
     }
   }
@@ -781,6 +860,31 @@ function detectNode(indexer: VirtualRepoIndexer, context: ProjectContext): void 
   });
 }
 
+/**
+ * Where the project shows it keeps clippy clean (a workflow step that runs clippy, other than the
+ * `Lint code (rust)` step Heurix generates; clippy.toml / .clippy.toml; `[lints.clippy]` or
+ * `[workspace.lints.clippy]`), or null; mirrors _clippy_lint_cmd in detectors/rust_detector.py.
+ * Without one, `-D warnings` fails the job as soon as a Rust release adds lints.
+ */
+function clippySource(indexer: VirtualRepoIndexer): string | null {
+  for (const path of indexer.files) {
+    if (!path.startsWith('.github/workflows/') || !/\.ya?ml$/.test(path)) continue;
+    const steps = (indexer.readText(path) ?? '').split(/\n(?=\s*-\s)/);
+    const runsClippy = steps.some(
+      (step) =>
+        !/^\s*-?\s*name:\s*["']?Lint code \(rust\)["']?\s*$/im.test(step) &&
+        /^\s*-?\s*(?:run|uses):.*\bclippy\b/m.test(step)
+    );
+    if (runsClippy) return path;
+  }
+  const config = ['clippy.toml', '.clippy.toml'].find((name) => indexer.hasFile(name));
+  if (config) return config;
+  if (/^\s*\[(?:workspace\.)?lints\.clippy\]/m.test(indexer.readText('Cargo.toml') ?? '')) {
+    return '[lints.clippy] in Cargo.toml';
+  }
+  return null;
+}
+
 function detectRust(indexer: VirtualRepoIndexer, context: ProjectContext): void {
   if (!indexer.hasFile('Cargo.toml') && !indexer.hasFile('rust-toolchain.toml')) return;
   context.explain_log.push('Analyzing Rust ecosystem...');
@@ -813,6 +917,14 @@ function detectRust(indexer: VirtualRepoIndexer, context: ProjectContext): void 
     context.explain_log.push(`Detected Framework: ${framework}`);
   }
 
+  const clippy = clippySource(indexer);
+  context.explain_log.push(
+    clippy
+      ? `Detected Linter: clippy (via ${clippy})`
+      : "Skipping clippy: the project doesn't run it in CI and has no clippy.toml or [lints.clippy], " +
+          'so new lints in each Rust release would fail the job. Add one to enable it.'
+  );
+
   context.languages.push({
     language: 'rust',
     runtime_version: rustVersion,
@@ -821,7 +933,7 @@ function detectRust(indexer: VirtualRepoIndexer, context: ProjectContext): void 
     install_cmd: 'cargo fetch',
     build_cmd: 'cargo build --release',
     test_cmd: 'cargo test --verbose',
-    lint_cmd: 'cargo clippy -- -D warnings',
+    lint_cmd: clippy ? 'cargo clippy -- -D warnings' : null,
     working_dir: '.',
     framework,
     confidence: 0.98,
@@ -901,7 +1013,7 @@ function detectGo(indexer: VirtualRepoIndexer, context: ProjectContext): void {
     package_manager: 'gomod',
     install_cmd: 'go mod download',
     build_cmd: 'go build -v ./...',
-    test_cmd: 'go test -v -race -cover ./...',
+    test_cmd: 'go test -v -race ./...',
     lint_cmd: detectGolangciLint(indexer, context),
     working_dir: '.',
     framework,
@@ -1006,18 +1118,22 @@ function detectDocker(indexer: VirtualRepoIndexer, context: ProjectContext): voi
     const exposedPorts: number[] = [];
     let baseImage = '';
     let buildTarget: string | null = null;
+    let user: string | null = null;
     const hasHealthcheck = /^\s*HEALTHCHECK/m.test(df);
 
     for (const rawLine of df.split('\n')) {
       const line = rawLine.trim();
       if (line.toUpperCase().startsWith('FROM ')) {
         const parts = line.split(/\s+/);
+        user = null; // each stage starts as its base image's user
         if (parts.length >= 2) {
           baseImage = parts[1];
           const upper = parts.map((p) => p.toUpperCase());
           const asIdx = upper.indexOf('AS');
           buildTarget = asIdx !== -1 && asIdx + 1 < parts.length ? parts[asIdx + 1] : null;
         }
+      } else if (line.toUpperCase().startsWith('USER ')) {
+        user = line.slice(5).trim() || null;
       } else if (line.toUpperCase().startsWith('EXPOSE ')) {
         const portTokens = line.replace(/^EXPOSE\s+/i, '').split(/\s+/);
         for (const p of portTokens) {
@@ -1035,6 +1151,7 @@ function detectDocker(indexer: VirtualRepoIndexer, context: ProjectContext): voi
       base_image: baseImage,
       has_healthcheck: hasHealthcheck,
       build_target: buildTarget,
+      user,
     };
     context.containers.push(container);
     context.explain_log.push(
@@ -1112,6 +1229,8 @@ function detectEnv(indexer: VirtualRepoIndexer, context: ProjectContext): void {
       const isSensitive = SENSITIVE_KEYWORDS.some((kw) => key.toUpperCase().includes(kw));
       if (isSensitive) {
         foundSecrets.add(key);
+      } else if (/^(?:your[-_]|change[-_]?me$|x{3,}$)|\[[a-z][\w-]*\]|<[a-z][\w-]*>/i.test(val)) {
+        context.explain_log.push("Skipped placeholder for " + key + " in " + ef);
       } else {
         context.env_vars[key] = val;
       }
@@ -1307,13 +1426,11 @@ function synthesizeGitHubActions(context: ProjectContext, policy: HeurixPolicy):
     if (lang.language === 'python') {
       if (lang.package_manager === 'uv') {
         lines.push(
+          // setup-uv's python-version sets UV_PYTHON and uv installs that Python itself.
           '      - name: Install uv',
           uses('astral-sh/setup-uv'),
           '        with:',
           '          enable-cache: true',
-          `      - name: Set up Python ${lang.runtime_version}`,
-          uses('actions/setup-python'),
-          '        with:',
           `          python-version: '${lang.runtime_version}'`,
           '      - name: Install dependencies',
           `        run: ${lang.install_cmd}`
@@ -1409,9 +1526,23 @@ function synthesizeGitHubActions(context: ProjectContext, policy: HeurixPolicy):
       );
     }
 
+    // The build step gets the test env too: `next build` and Vite read the same variables.
+    const stepEnv: string[] = [];
+    const envEntries = Object.entries(context.env_vars);
+    const testSecrets = context.required_secrets.filter((s) => !isDeploymentSecret(s));
+    if (envEntries.length > 0 || testSecrets.length > 0) {
+      stepEnv.push('        env:');
+      for (const [k, v] of envEntries) {
+        stepEnv.push(`          ${k}: ${v}`);
+      }
+      for (const s of testSecrets) {
+        stepEnv.push(`          ${s}: \${{ secrets.${s} }}`);
+      }
+    }
+
     if (lang.language === 'cpp') {
       if (lang.build_cmd) {
-        lines.push(`      - name: Build (${lang.language})`, `        run: ${lang.build_cmd}`);
+        lines.push(`      - name: Build (${lang.language})`, `        run: ${lang.build_cmd}`, ...stepEnv);
       }
       if (lang.lint_cmd) {
         lines.push(`      - name: Lint code (${lang.language})`, `        run: ${lang.lint_cmd}`);
@@ -1427,30 +1558,19 @@ function synthesizeGitHubActions(context: ProjectContext, policy: HeurixPolicy):
         );
       }
       if (lang.build_cmd) {
-        lines.push(`      - name: Build (${lang.language})`, `        run: ${lang.build_cmd}`);
+        lines.push(`      - name: Build (${lang.language})`, `        run: ${lang.build_cmd}`, ...stepEnv);
       }
     } else {
       if (lang.lint_cmd) {
         lines.push(`      - name: Lint code (${lang.language})`, `        run: ${lang.lint_cmd}`);
       }
       if (lang.build_cmd) {
-        lines.push(`      - name: Build (${lang.language})`, `        run: ${lang.build_cmd}`);
+        lines.push(`      - name: Build (${lang.language})`, `        run: ${lang.build_cmd}`, ...stepEnv);
       }
     }
 
     if (lang.test_cmd) {
-      lines.push(`      - name: Run tests (${lang.language})`, `        run: ${lang.test_cmd}`);
-      const envEntries = Object.entries(context.env_vars);
-      const testSecrets = context.required_secrets.filter((s) => !isDeploymentSecret(s));
-      if (envEntries.length > 0 || testSecrets.length > 0) {
-        lines.push('        env:');
-        for (const [k, v] of envEntries) {
-          lines.push(`          ${k}: ${v}`);
-        }
-        for (const s of testSecrets) {
-          lines.push(`          ${s}: \${{ secrets.${s} }}`);
-        }
-      }
+      lines.push(`      - name: Run tests (${lang.language})`, `        run: ${lang.test_cmd}`, ...stepEnv);
     }
   }
 
@@ -1608,6 +1728,28 @@ function synthesizeKubernetes(context: ProjectContext, policy: HeurixPolicy): Re
       ? `          ${name}:\n            httpGet:\n              path: ${probePath}\n              port: ${port}\n            initialDelaySeconds: ${delay}\n            periodSeconds: 10`
       : `          ${name}:\n            tcpSocket:\n              port: ${port}\n            initialDelaySeconds: ${delay}\n            periodSeconds: 10`;
 
+  // Mirrors kubernetes._image_uid: runAsNonRoot only with a UID the kubelet can check.
+  const KNOWN_USER_UIDS: Record<string, number> = { node: 1000, nobody: 65534, nonroot: 65532, 'www-data': 33, nginx: 101 };
+  const container = context.containers.find((c) => c.exposed_ports.length) ?? context.containers[0];
+  let runAsUser: number | null = null;
+  if (container?.user) {
+    const name = container.user.split(':')[0].trim();
+    runAsUser = /^\d+$/.test(name) ? Number(name) || null : (KNOWN_USER_UIDS[name] ?? null);
+  } else if (container && /:[^/]*nonroot[^/]*$/.test(container.base_image)) {
+    runAsUser = 65532;
+  }
+  const podSecurity = [
+    '      securityContext:',
+    ...(runAsUser ? ['        runAsNonRoot: true', `        runAsUser: ${runAsUser}`] : []),
+    '        seccompProfile:',
+    '          type: RuntimeDefault',
+    ...(port < 1024
+      ? ['        sysctls:', '          - name: net.ipv4.ip_unprivileged_port_start', "            value: '0'"]
+      : []),
+  ];
+  const writable = ['/tmp', ...(/^nginx/.test((container?.base_image ?? '').toLowerCase().split('/').pop() ?? '') ? ['/var/cache/nginx', '/var/run'] : [])];
+  const volumeName = (path: string) => path.replace(/^\/+|\/+$/g, '').replace(/\//g, '-');
+
   const deployment = [
     '# Synthesized deterministically by Heurix (hx)',
     'apiVersion: apps/v1',
@@ -1626,10 +1768,7 @@ function synthesizeKubernetes(context: ProjectContext, policy: HeurixPolicy): Re
     '      labels:',
     `        app: ${appName}`,
     '    spec:',
-    '      securityContext:',
-    '        runAsNonRoot: true',
-    '        seccompProfile:',
-    '          type: RuntimeDefault',
+    ...podSecurity,
     '      containers:',
     `        - name: ${appName}`,
     `          image: ${appName}:${imageTag}`,
@@ -1651,6 +1790,10 @@ function synthesizeKubernetes(context: ProjectContext, policy: HeurixPolicy): Re
     probe('livenessProbe', 15),
     probe('readinessProbe', 5),
     ...envFromLines,
+    '          volumeMounts:',
+    ...writable.flatMap((path) => [`            - name: ${volumeName(path)}`, `              mountPath: ${path}`]),
+    '      volumes:',
+    ...writable.flatMap((path) => [`        - name: ${volumeName(path)}`, '          emptyDir: {}']),
     '',
   ].join('\n');
 
@@ -1752,12 +1895,87 @@ function synthesizeKubernetes(context: ProjectContext, policy: HeurixPolicy): Re
       `    app: ${appName}`,
       'type: Opaque',
       'stringData:',
-      ...[...podSecrets].sort().map((k) => `  ${k}: "CHANGE_ME"`),
+      ...[...podSecrets].sort().map((k) => `  ${k}: CHANGE_ME`),
       '',
     ].join('\n');
   }
 
   return k8sOutputs;
+}
+
+/**
+ * The Prettier config (or package.json) that makes Prettier prefer double quotes in YAML, or null
+ * when the repository doesn't use Prettier, sets `singleQuote: true`, or the config can't be read;
+ * mirrors core/yamlstyle.py (without `overrides`). Prettier would otherwise rewrite the generated
+ * `'3.12'` as `"3.12"`, failing a `prettier --check .` step.
+ */
+function prettierDoubleQuotes(indexer: VirtualRepoIndexer): string | null {
+  const configs = [
+    '.prettierrc',
+    '.prettierrc.json',
+    '.prettierrc.yaml',
+    '.prettierrc.yml',
+    '.prettierrc.toml',
+    ...['.prettierrc', 'prettier.config'].flatMap((stem) =>
+      ['js', 'cjs', 'mjs', 'ts', 'cts', 'mts'].map((ext) => `${stem}.${ext}`)
+    ),
+  ];
+  for (const path of configs) {
+    if (!indexer.hasFile(path)) continue;
+    const text = indexer.readText(path) ?? '';
+    const values = [...text.matchAll(/\b"?singleQuote"?\s*[:=]\s*(true|false)\b/g)].map((m) => m[1]);
+    if (values.includes('true')) return null;
+    const isCode = /\.(?:[cm]?[jt]s)$/.test(path);
+    return isCode && values.length === 0 ? null : path;
+  }
+  let pkg: Record<string, unknown> = {};
+  try {
+    pkg = JSON.parse(indexer.readText('package.json') ?? '{}') as Record<string, unknown>;
+  } catch {
+    return null;
+  }
+  if ('prettier' in pkg) {
+    const config = pkg.prettier;
+    if (typeof config !== 'object' || config === null) return null;
+    return (config as { singleQuote?: unknown }).singleQuote === true ? null : 'package.json';
+  }
+  const deps = {
+    ...((pkg.dependencies as Record<string, string>) ?? {}),
+    ...((pkg.devDependencies as Record<string, string>) ?? {}),
+  };
+  return 'prettier' in deps ? 'package.json' : null;
+}
+
+/** Single-quoted YAML scalars as Prettier rewrites them when it prefers double quotes. */
+function preferDoubleQuotes(text: string): string {
+  const blockHeader = /^(\s*)(?:-\s+)*(?:[^#'"\s][^#]*?:\s+|-\s*)?[|>][-+0-9]*\s*(?:#.*)?$/;
+  const quotedValue = /^(\s*(?:-\s+)*(?:[^\s#'"[{][^#'"]*?:\s+)?)'([^'"\\]*)'(\s*(?:\s#.*)?)$/;
+  const quotedKey = /^(\s*(?:-\s+)*)'([^'"\\:]*)'(:(?:\s.*)?)$/;
+  const flowValue = /^(\s*(?:-\s+)*(?:[^\s#'"[{][^#'"]*?:\s+)?)(\[[^\]#]*\])(\s*(?:\s#.*)?)$/;
+  let blockIndent: number | null = null;
+  return text
+    .split('\n')
+    .map((line) => {
+      const indent = line.length - line.trimStart().length;
+      if (blockIndent !== null) {
+        if (!line.trim() || indent > blockIndent) return line;
+        blockIndent = null;
+      }
+      if (line.trimStart().startsWith('#')) return line;
+      if (blockHeader.test(line)) {
+        blockIndent = indent;
+        return line;
+      }
+      let out = line.replace(quotedKey, '$1"$2"$3');
+      if (quotedValue.test(out)) return out.replace(quotedValue, '$1"$2"$3');
+      const flow = flowValue.exec(out);
+      if (flow) {
+        const items = flow[2].replace(/(?<=[[,])(\s*)'([^'"\\]*)'(?=\s*[,\]])/g, '$1"$2"');
+        out = `${flow[1]}${items}${flow[3]}`;
+      }
+      return out;
+    })
+    .join('\n');
 }
 
 export function runHeurixScan(repoName: string, files: VirtualFile[]): ScanResult {
@@ -1826,6 +2044,12 @@ export function runHeurixScan(repoName: string, files: VirtualFile[]): ScanResul
   }
 
   Object.assign(synthesized, synthesizeKubernetes(context, policy));
+
+  const prettierConfig = prettierDoubleQuotes(indexer);
+  if (prettierConfig) {
+    context.explain_log.push(`Prettier prefers double quotes here (${prettierConfig}), so generated YAML uses them`);
+    for (const path of Object.keys(synthesized)) synthesized[path] = preferDoubleQuotes(synthesized[path]);
+  }
 
   const durationMs = Math.max(0.2, Number((performance.now() - start).toFixed(2)));
   return { context, policy, synthesized, durationMs };

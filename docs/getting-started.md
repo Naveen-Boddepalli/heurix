@@ -12,6 +12,8 @@ pipx install heurix
 pip install heurix
 ```
 
+Interactive prompts read plain line input by default. For arrow-key menus, add the optional extra: `pipx install "heurix[interactive]"`.
+
 Or install via the standalone shell script:
 
 ```bash
@@ -81,6 +83,17 @@ include_k8s = true
 # python = "3.12"
 # node = "24.x"
 ```
+
+### CI workflow name
+
+Heurix writes and checks `.github/workflows/ci.yml`. If your CI workflow already has another name, point Heurix at it instead of adding a second workflow:
+
+```toml
+[ci]
+workflow = "tests.yaml"
+```
+
+`hx generate` merges into that file, and `hx check` reads it. Repositories that use Renovate get no `dependabot.yml`, and `hx check` doesn't ask for one.
 
 ### CI path filters
 

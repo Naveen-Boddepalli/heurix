@@ -381,7 +381,12 @@ def parse_go_work(content: str) -> list[str]:
     return result
 
 
-NON_PACKAGE_DIRS = frozenset(
+# Third-party code copied into the repository: its own build and tests aren't this project's CI.
+VENDORED_DIRS = frozenset(
+    {"deps", "vendor", "vendored", "third_party", "third-party", "thirdparty", "external", "extern"}
+)
+
+NON_PACKAGE_DIRS = VENDORED_DIRS | frozenset(
     {
         "docs",
         "doc",

@@ -29,10 +29,10 @@ jobs:
       - uses: actions/checkout@v7
         with:
           persist-credentials: false
-      - uses: Naveen-Boddepalli/heurix@534236b9039a4bd29ca51a5b8c420e33b2b70d37  # v0.6.0
+      - uses: Naveen-Boddepalli/heurix@8434741262f31792177f05568c31775ac6a46635  # v0.7.0
 ```
 
-The examples pin v0.6.0 by its commit SHA, as `hx check --security` recommends for any third-party action; Dependabot keeps the SHA and its `# v0.6.0` comment up to date. You can also use the tag `@v0.6.0`, or `@v0` to follow every 0.x release. To show findings in the **Security → Code scanning** tab, write a SARIF report and upload it before failing the job:
+The examples pin v0.7.0 by its commit SHA, as `hx check --security` recommends for any third-party action; Dependabot keeps the SHA and its `# v0.7.0` comment up to date. You can also use the tag `@v0.7.0`, or `@v0` to follow every 0.x release. To show findings in the **Security → Code scanning** tab, write a SARIF report and upload it before failing the job:
 
 ```yaml
     permissions:
@@ -43,7 +43,7 @@ The examples pin v0.6.0 by its commit SHA, as `hx check --security` recommends f
         with:
           persist-credentials: false
       - id: heurix
-        uses: Naveen-Boddepalli/heurix@534236b9039a4bd29ca51a5b8c420e33b2b70d37  # v0.6.0
+        uses: Naveen-Boddepalli/heurix@8434741262f31792177f05568c31775ac6a46635  # v0.7.0
         with:
           format: sarif
           output-file: heurix.sarif
@@ -116,6 +116,8 @@ pip install heurix
 # or with pipx for isolated global CLI access (recommended)
 pipx install heurix
 ```
+
+Prompts use plain line input by default. For arrow-key menus, install the optional extra: `pipx install "heurix[interactive]"`.
 
 ### 2. Standalone One-Line Installer
 ```bash
@@ -212,7 +214,7 @@ hx fix
 
 In GitHub Actions you can also use Heurix as an action; see [docs/drift-detection.md](docs/drift-detection.md#github-action) for its inputs:
 ```yaml
-- uses: Naveen-Boddepalli/heurix@534236b9039a4bd29ca51a5b8c420e33b2b70d37  # v0.6.0
+- uses: Naveen-Boddepalli/heurix@8434741262f31792177f05568c31775ac6a46635  # v0.7.0
   with:
     security: true
 ```
@@ -238,7 +240,7 @@ hx init
 
 Supported `.heurix.toml` sections:
 - `[engine]`: `runner` (e.g., `"ubuntu-latest"`), `non_destructive` (`true` / `false`)
-- `[ci]`: `include_dependabot`, `include_k8s`, `include_deploy`, `default_branch` (when set, the only trigger branch; unset, `main` and `master`), `pin_actions` (applies `action_shas`; run `hx pin` to pin every action), `action_shas` (40-char commit SHA mapping), `paths` / `paths_ignore` (trigger path filters for `push` and `pull_request`)
+- `[ci]`: `include_dependabot`, `include_k8s`, `include_deploy`, `default_branch` (when set, the only trigger branch; unset, `main` and `master`), `pin_actions` (applies `action_shas`; run `hx pin` to pin every action), `action_shas` (40-char commit SHA mapping), `paths` / `paths_ignore` (trigger path filters for `push` and `pull_request`), `workflow` (the CI workflow's file name in `.github/workflows` when it isn't `ci.yml`, e.g. `"tests.yaml"`)
 - `[overrides]`: explicit language runtime pins (`python = "3.12"`, `node = "24.x"`, etc.)
 
 ---
@@ -251,8 +253,8 @@ Supported `.heurix.toml` sections:
 4. **Automatic Backing Service Provisioning:** Infers `postgres`, `redis`, and `mongodb` from dependency manifests (Python: `psycopg2`, `asyncpg`, `pymongo`, `motor`, `mongoengine`, `beanie`; Node.js: `prisma`, `ioredis`, `mongoose`, `mongodb`) and external `docker-compose.yml` services, aligning test credentials and configuring health checks and ports.
 5. **Environment & Secret Isolation:** Parses `.env.example` / `.env.template` / `.env.sample` / `.env.dist` / `.env.local.example`, separating non-sensitive defaults (`env:` and `k8s/configmap.yaml`) from sensitive keys (`test_secrets` wired to `${{ secrets.KEY }}`, `deployment_secrets` isolated to deploy jobs), and enforcing top-level `permissions: contents: read`.
 6. **Cloud Deployment Target Detection (`CloudDetector`):** Detects **Vercel** (`vercel.json`, `.vercel`, serverless `api/` routes), **Firebase** (`firebase.json`, `.firebaserc` project ID and features) and **Netlify** (`netlify.toml`), wiring required secrets and generating conditional `deploy_vercel` / `deploy_firebase` / `deploy_netlify` jobs (`[ci] include_deploy = false` turns them off).
-7. **Monorepo Topology:** Detects `pnpm-workspace.yaml`, `turbo.json`, `nx.json`, and `package.json` `workspaces`, enumerating sub-packages and adding Dependabot entries.
-8. **Hardened Kubernetes & Kind Manifests (`k8s/`):** Generates production-hardened manifests with pod and container `securityContext` (`runAsNonRoot: true`, `allowPrivilegeEscalation: false`, `readOnlyRootFilesystem: true`, `drop: [ALL]` capabilities), `k8s/deployment.yaml`, `k8s/service.yaml`, `k8s/ingress.yaml` (`ingressClassName: nginx`), `k8s/configmap.yaml`, `k8s/secret.yaml`, and `k8s/kind-config.yaml`.
+7. **Monorepo Topology:** Detects `pnpm-workspace.yaml`, `turbo.json`, `nx.json`, `package.json` `workspaces`, Cargo `[workspace]` and `[tool.uv.workspace]`. A Cargo workspace and a Node workspace of more than 15 packages get one root job (`cargo test --workspace`, `pnpm -r --if-present run test`); smaller Node workspaces get a job per package, leaving out test fixtures and packages with nothing to run.
+8. **Hardened Kubernetes & Kind Manifests (`k8s/`):** Generates production-hardened manifests with pod and container `securityContext` (`runAsNonRoot: true` with the image's UID when its Dockerfile runs as a non-root user, `allowPrivilegeEscalation: false`, `readOnlyRootFilesystem: true` with an `emptyDir` for `/tmp`, `drop: [ALL]` capabilities), skipped when the repository already has its own manifests or builds several images, `k8s/deployment.yaml`, `k8s/service.yaml`, `k8s/ingress.yaml` (`ingressClassName: nginx`), `k8s/configmap.yaml`, `k8s/secret.yaml`, and `k8s/kind-config.yaml`.
 9. **Maintenance & Safety Controls:** Synthesizes `.github/dependabot.yml` covering `github-actions` and every detected ecosystem, with empty directory guards that prevent generating hollow workflows on repos with no code.
 
 ---

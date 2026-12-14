@@ -28,6 +28,8 @@ export interface ContainerContext {
   base_image: string;
   has_healthcheck: boolean;
   build_target: string | null;
+  /** The final stage's USER, or null when it never sets one (root). */
+  user: string | null;
 }
 
 export interface DeploymentTarget {

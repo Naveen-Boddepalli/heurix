@@ -426,8 +426,8 @@ services:
     image: redis:7-alpine
     ports:
       - 6379
-  web:
-    image: nginx:alpine
+  queue:
+    image: rabbitmq:4-management
     ports:
       - "127.0.0.1:8080:80"
       - "0.0.0.0:8443:443/tcp"
@@ -447,7 +447,7 @@ services:
     by_name = {s.name: s for s in context.services}
     assert by_name["db"].ports == [5432]
     assert by_name["cache"].ports == [6379]
-    assert by_name["web"].ports == [80, 443, 4000, 4001, 4002, 9000]
+    assert by_name["queue"].ports == [80, 443, 4000, 4001, 4002, 9000]
 
 
 def test_mock_service_python_exclusion(tmp_path: Path):
@@ -927,7 +927,7 @@ def test_rust_workspace_members_and_exclude(tmp_path: Path):
     (virt / "rust-toolchain.toml").write_text('[toolchain]\nchannel = "1.79.0"\n', encoding="utf-8")
     (virt / "Cargo.lock").write_text("", encoding="utf-8")
     (virt / "Cargo.toml").write_text(
-        '[workspace]\nmembers = ["crates/*"]\nexclude = ["crates/ignored"]\n',
+        '[workspace]\nmembers = ["crates/*"]\nexclude = ["crates/ignored"]\n\n[workspace.lints.clippy]\nall = "warn"\n',
         encoding="utf-8",
     )
     (virt / "crates" / "core" / "Cargo.toml").write_text(
@@ -962,11 +962,18 @@ def test_rust_workspace_members_and_exclude(tmp_path: Path):
     assert pkg_by_path["crates/core"].runtime_version == "1.79.0"
     assert pkg_by_path["crates/core"].cache_dependency_path == "Cargo.lock"
     assert pkg_by_path["crates/core"].install_cmd == "cargo fetch"
-    assert pkg_by_path["crates/core"].build_cmd == "cargo build --release"
-    assert pkg_by_path["crates/core"].test_cmd == "cargo test --verbose"
-    assert pkg_by_path["crates/core"].lint_cmd == "cargo clippy -- -D warnings"
     assert pkg_by_path["crates/cli"].framework == "Axum"
-    assert pkg_by_path["crates/cli"].runtime_version == "1.80.0"
+    # Its own rust-toolchain (1.80.0) isn't used by `cargo --workspace` run from the root.
+    assert pkg_by_path["crates/cli"].runtime_version == "1.79.0"
+    assert pkg_by_path["crates/cli"].version_source == "rust-toolchain.toml"
+    assert any("crates/cli: its rust-toolchain (1.80.0) doesn't apply" in e for e in v_ctx.explain_log)
+    # The members are tested by one workspace-wide job at the root.
+    assert all(p.in_root_job for p in v_ctx.monorepo_packages)
+    assert root_rust.runs_workspace is True
+    assert root_rust.build_cmd is None
+    assert root_rust.test_cmd == "cargo test --workspace --verbose"
+    assert root_rust.lint_cmd == "cargo clippy --workspace --all-targets -- -D warnings"
+    assert root_rust.cache_dependency_path == "Cargo.lock"
 
     # 2. Root crate + workspace ([package] + [workspace]) -> active root crate has is_workspace_root=False
     hybrid = tmp_path / "hybrid_rust"
@@ -984,7 +991,8 @@ def test_rust_workspace_members_and_exclude(tmp_path: Path):
     detector.analyze(RepoIndexer(hybrid), h_ctx)
     assert h_ctx.is_monorepo is True
     assert h_ctx.get_language("rust").is_workspace_root is False
-    assert sorted(p.path for p in h_ctx.monorepo_packages) == [".", "crates/sub"]
+    assert h_ctx.get_language("rust").runs_workspace is True
+    assert [(p.path, p.in_root_job) for p in h_ctx.monorepo_packages] == [("crates/sub", True)]
 
     # 3. Polyglot Rust sub-package without root Cargo.toml
     sub_only = tmp_path / "sub_rust"
@@ -1061,7 +1069,7 @@ def test_go_work_workspace_modules(tmp_path: Path):
     assert gw.cache_dependency_path == "services/gateway/go.sum"
     assert gw.install_cmd == "go mod download"
     assert gw.build_cmd == "go build -v ./..."
-    assert gw.test_cmd == "go test -v -race -cover ./..."
+    assert gw.test_cmd == "go test -v -race ./..."
     # No golangci-lint config anywhere in the repo, so no lint step.
     assert gw.lint_cmd is None
 
@@ -1461,7 +1469,8 @@ dependencies = ["fastapi", "pytest"]
     assert e2e_only_lang is not None
     assert e2e_only_lang.unit_test_runner is None
     assert e2e_only_lang.e2e_test_runner == "playwright"
-    assert e2e_only_lang.e2e_cmd == "npx playwright test"
+    assert e2e_only_lang.test_cmd is None
+    assert e2e_only_lang.e2e_cmd == "npm test"
 
     node_mocha = tmp_path / "node_mocha"
     node_mocha.mkdir()

@@ -32,6 +32,8 @@ When an existing file conflicts with newly synthesized content (in interactive m
 - **Backup & overwrite** (`.bak` copy created first)
 - **Skip file**
 
+By default prompts read a line of input: type the letter or number shown (Enter takes the default), and for multi-select prompts type numbers like `1,3`, `all` or `none`. With `pip install "heurix[interactive]"`, the same prompts become arrow-key menus.
+
 ## `hx diff`
 
 Shorthand for `hx generate --dry-run --diff --yes --no-explain`. Compares existing YAML files on disk with the synthesized & smart-merged output without writing changes.

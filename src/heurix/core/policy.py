@@ -230,6 +230,25 @@ class CiPolicy(_PolicyBase):
     # monorepo filter; `paths_ignore` skips CI when only matching files change.
     paths: list[_PathPattern] | None = None
     paths_ignore: list[_PathPattern] = Field(default_factory=list, alias="paths-ignore")
+    # File name of the CI workflow under .github/workflows, for repositories whose CI isn't
+    # ci.yml (`tests.yaml`, `main.yml`). Generation merges into it and `hx check` reads it.
+    workflow: str | None = None
+
+    @field_validator("workflow", mode="before")
+    @classmethod
+    def _validate_workflow(cls, val: Any) -> Any:
+        if val is None:
+            return None
+        if not isinstance(val, str):
+            raise ValueError("workflow must be a file name such as 'tests.yml'")
+        name = val.strip()
+        if name.startswith(".github/workflows/"):
+            name = name[len(".github/workflows/") :]
+        if not name or "/" in name or "\\" in name or name.startswith("."):
+            raise ValueError("workflow must be a file name inside .github/workflows, such as 'tests.yml'")
+        if not name.lower().endswith((".yml", ".yaml")):
+            raise ValueError("workflow must end in .yml or .yaml")
+        return name
 
     @field_validator("env", mode="before")
     @classmethod
@@ -348,6 +367,8 @@ class KubernetesPolicy(_PolicyBase):
         return val
 
     port: Annotated[int, BeforeValidator(_reject_bool_for_int), Field(ge=1, le=65535)] | None = None
+    # UID the container runs as, when the Dockerfile's USER is a name Heurix can't map to one.
+    run_as_user: Annotated[int, BeforeValidator(_reject_bool_for_int), Field(ge=0)] | None = None
     service_type: Literal["ClusterIP", "NodePort", "LoadBalancer"] = "ClusterIP"
     resources: K8sResourcesPolicy = Field(default_factory=K8sResourcesPolicy)
     liveness_probe: K8sProbePolicy = Field(default_factory=K8sProbePolicy)

@@ -4,12 +4,15 @@ As repositories evolve—new database packages added to `pyproject.toml`, Node v
 
 ## What `hx check` verifies
 
-1. **Missing synthesized files:** Reports `WARNING` if expected files (`.github/workflows/ci.yml`, `.github/dependabot.yml`) do not exist.
+1. **Missing synthesized files:** Reports `WARNING` if expected files (`.github/workflows/ci.yml`, `.github/dependabot.yml`) do not exist. Set `[ci] workflow = "tests.yaml"` when your CI workflow has another name; Heurix then reads and merges into that file. A repository that uses Renovate (`renovate.json`, `renovate.json5`, `.github/renovate.json`/`.json5`, `.gitlab/renovate.json`/`.json5`, `.renovaterc`, `.renovaterc.json`/`.json5`, or a `renovate` key in `package.json`) isn't asked for `dependabot.yml`.
 2. **Malformed YAML:** Reports `ERROR` if an existing YAML target fails to parse cleanly.
 3. **Missing backing services:** Checks whether services required by dependencies or `docker-compose.yml` (such as `postgres` or `redis`) are missing from `.github/workflows/ci.yml`'s `services:` block.
-4. **Runtime version mismatch:** Verifies pinned versions from `.python-version`, `.nvmrc`, `rust-toolchain.toml`, or `go.mod` appear in the workflow.
+4. **Runtime version mismatch:** Verifies pinned versions from `.python-version`, `.nvmrc`, `rust-toolchain.toml`, or `go.mod` appear in the workflow (with a `toolchain` line in `go.mod`, any version from the `go` line on passes). Versions are compared by meaning: `18`, `18.x` and `v18.20.1` all match a pin of `18.x`. A version taken from a range (`engines.node`, `requires-python`) passes when any version the workflow sets up is inside the range, so `>= 18` with a matrix of 18 to 26 is fine; an alias such as `lts/*` can't be judged and isn't counted. A job that reads the version from a file (`node-version-file`, `python-version-file`, `go-version-file`) or from a value known only at run time (`${{ steps.toolchain.outputs.version }}`) isn't compared. `pnpm/setup` with `runtime: node@<version>` counts as setting up Node. In a Cargo workspace tested by one root job, a member crate's own `rust-toolchain` file isn't compared: rustup uses the toolchain of the directory Cargo runs in, which is the root.
 5. **Package manager alignment:** Checks whether lockfile changes (like switching to `uv.lock`) are reflected in setup actions (such as `astral-sh/setup-uv`).
-6. **Workflow lockfile coverage:** If the repository has a GitHub Actions lockfile (`.github/workflows/actions.lock`, written by `gh actions-lock`), reports `ERROR` for each workflow listed in it that uses an action with no lock entry. GitHub fails those runs at job start, so the fix is to run `gh actions-lock` and commit the lockfile. A lockfile that can't be read (invalid YAML, or a newer format without a `workflows` map) is reported as a `WARNING`. Workflows not listed in the lockfile aren't checked.
+6. **Packages tested from the workspace root:** In a monorepo, each package needs a job of its own unless a workspace-wide command already covers it: `cargo … --workspace` (or `--all`), `pnpm -r` / `--recursive`, `pnpm --filter "./path/*"` (covering those paths), `npm --workspaces` or `npm -w <path>`, `yarn workspaces foreach`, `turbo`, `nx run-many` / `nx affected`, `lerna run`, or `bun --filter "*"` / `bun --filter "./path/*"`. Test fixtures and packages with no `test`, `build` or `lint` script aren't checked, since `hx generate` gives them no job. A filter by package name (`pnpm --filter web test`) runs a member's script, but Heurix doesn't map names to directories, so that member still needs another command or a job. Heurix follows `package.json` scripts (`pnpm run test:adapters` counts as the command the script runs) and reads these commands from every workflow in `.github/workflows`, not only the CI workflow.
+7. **Workflow lockfile coverage:** If the repository has a GitHub Actions lockfile (`.github/workflows/actions.lock`, written by `gh actions-lock`), reports `ERROR` for each workflow listed in it that uses an action with no lock entry. GitHub fails those runs at job start, so the fix is to run `gh actions-lock` and commit the lockfile. A lockfile that can't be read (invalid YAML, or a newer format without a `workflows` map) is reported as a `WARNING`. Workflows not listed in the lockfile aren't checked.
+
+When Heurix finds nothing it generates CI for (no supported language manifest, test files or Dockerfile), `hx check` skips these checks, names what it did find (`deno.json (Deno)`), and exits with status `0`, the same way `hx generate` declines to write a workflow. `--security` still audits the workflows that exist.
 
 ## Exit codes & automation
 
@@ -45,7 +48,7 @@ The repository is also a composite GitHub Action that installs Heurix and runs `
 - uses: actions/checkout@v7
   with:
     persist-credentials: false
-- uses: Naveen-Boddepalli/heurix@534236b9039a4bd29ca51a5b8c420e33b2b70d37  # v0.6.0
+- uses: Naveen-Boddepalli/heurix@8434741262f31792177f05568c31775ac6a46635  # v0.7.0
   with:
     security: true
 ```
@@ -59,7 +62,7 @@ The action installs the Heurix version at the ref you pin, unless you set `versi
 | `format` | `text` | `text`, `json` or `sarif`. |
 | `output-file` | (log) | Write the report to this file instead of the job log. |
 | `fail-on-findings` | `true` | Set to `false` to let later steps run (for example a SARIF upload) and read the `exit-code` output instead. Invalid input still fails the step. |
-| `version` | (action ref) | Install this Heurix version from PyPI instead, e.g. `0.6.0`. `comment` and `fix-pr` need a version with `hx fix`. |
+| `version` | (action ref) | Install this Heurix version from PyPI instead, e.g. `0.7.0`. `comment` and `fix-pr` need a version with `hx fix`. |
 | `comment` | `false` | On pull request events, post the report as a comment and update it on later pushes. See [below](#comment-on-pull-requests). |
 | `fix-pr` | `false` | On push, schedule and `workflow_dispatch` events, open or update a pull request with the changes `hx fix` writes. See [below](#open-pull-requests-that-fix-drift). |
 | `fix-branch` | `heurix/fix` | Branch the fix pull request comes from. |
@@ -162,7 +165,7 @@ Workflows Heurix generates have no findings except `unpinned-uses` for third-par
 ```json
 {
   "tool": "heurix",
-  "version": "0.6.0",
+  "version": "0.7.0",
   "summary": { "total": 1, "errors": 0, "warnings": 1 },
   "findings": [
     {
@@ -209,7 +212,7 @@ jobs:
 With the GitHub Action, replace the `pipx install` and `hx check` steps with:
 
 ```yaml
-      - uses: Naveen-Boddepalli/heurix@534236b9039a4bd29ca51a5b8c420e33b2b70d37  # v0.6.0
+      - uses: Naveen-Boddepalli/heurix@8434741262f31792177f05568c31775ac6a46635  # v0.7.0
         with:
           format: sarif
           output-file: heurix.sarif

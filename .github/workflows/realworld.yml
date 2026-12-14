@@ -1,0 +1,56 @@
+# Runs Heurix against the public repositories pinned in scripts/realworld/repos.txt and posts the
+# scorecard to the run summary. Informational: a flagged repository doesn't fail the workflow.
+name: Real-world repos
+permissions:
+  contents: read
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
+on:
+  schedule:
+    - cron: '17 5 * * 1'  # Mondays, 05:17 UTC
+  workflow_dispatch:
+    inputs:
+      only:
+        description: Only repos whose owner/repo contains one of these space-separated words
+        required: false
+        default: ''
+jobs:
+  realworld:
+    runs-on: ubuntu-latest
+    timeout-minutes: 60
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1  # v7
+        with:
+          persist-credentials: false
+      - name: Set up Python 3.12
+        uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0  # v7.1.0
+        with:
+          python-version: '3.12'
+          cache: pip
+      - name: Install Heurix and actionlint
+        run: |
+          pip install -e .
+          go install github.com/rhysd/actionlint/cmd/actionlint@v1.7.12
+          echo "$(go env GOPATH)/bin" >> "$GITHUB_PATH"
+      - name: Run the harness
+        continue-on-error: true
+        env:
+          ONLY: ${{ inputs.only }}
+        run: |
+          # shellcheck disable=SC2086  # ONLY is a list of words
+          python scripts/realworld/run.py --out "$RUNNER_TEMP/realworld" ${ONLY:+--only $ONLY}
+      - name: Post the scorecard
+        if: always()
+        run: |
+          if [ -f "$RUNNER_TEMP/realworld/_report.md" ]; then
+            { echo "## Real-world repos"; echo; cat "$RUNNER_TEMP/realworld/_report.md"; } >> "$GITHUB_STEP_SUMMARY"
+          fi
+      - name: Upload results
+        if: always()
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9  # v7
+        with:
+          name: realworld-results
+          path: ${{ runner.temp }}/realworld/*.*
+          if-no-files-found: ignore

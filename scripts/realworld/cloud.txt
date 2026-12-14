@@ -1,0 +1,14 @@
+# Repositories for the cloud end-to-end run (scripts/realworld/cloud.py). Each must also be in
+# repos.txt, which pins the commit. Chosen to cover every detector and the 0.7.0 fixes.
+cli/cli                              # Go, golangci-lint
+encode/django-rest-framework         # uv dependency groups, Postgres service
+wagtail/bakerydemo                   # requirements includes, Django, services
+fastapi/full-stack-fastapi-template  # uv workspace, compose services, Bun, Playwright
+expressjs/express                    # npm without a lockfile
+honojs/hono                          # pnpm workspace, Node from engines ranges
+BurntSushi/ripgrep                   # Cargo workspace
+tokio-rs/axum                        # Cargo workspace with a nightly member
+fmtlib/fmt                           # CMake, run-clang-tidy
+redis/redis                          # Make
+vercel/commerce                      # env on the build step
+dockersamples/example-voting-app     # compose services per job

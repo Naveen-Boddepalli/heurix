@@ -22,6 +22,7 @@ from heurix.core.policy import HeurixPolicy
 from heurix.core.security import RULES as SECURITY_RULES
 from heurix.core.security import audit_workflows
 from heurix.core.validator import PreflightValidator
+from heurix.core.yamlstyle import prefer_double_quotes
 from heurix.detectors import analyze_repository
 from heurix.synthesizers import synthesize_all
 from heurix.ui.cliparse import CommandLine, option
@@ -41,7 +42,7 @@ from heurix.ui.prompts import (
     prompt_k8s_generation,
     resolve_context_ambiguities,
 )
-from heurix.ui.report import REPORT_FORMATS, render_json, render_sarif
+from heurix.ui.report import REPORT_FORMATS, render_json, render_markdown, render_sarif
 
 console = Console()
 # Diagnostics go here when stdout carries a machine-readable report.
@@ -170,8 +171,13 @@ def _run_generate(
     diff_style: str = "unified",
     strict: bool = False,
     allow_empty: bool = False,
+    k8s_by_default: bool = True,
 ) -> None:
-    """Core generate/diff workflow shared by `hx`, `hx generate` and `hx diff`."""
+    """Core generate/diff workflow shared by `hx`, `hx generate`, `hx diff` and `hx fix`.
+
+    `k8s_by_default` decides Kubernetes manifests when .heurix.toml doesn't set include_k8s:
+    `generate` writes them, while `fix` follows `hx check`, which only checks them on request.
+    """
     effective_diff_style = ("side-by-side" if side_by_side else (diff_style or "unified")).strip().lower()
     try:
         resolve_diff_style(effective_diff_style)
@@ -215,7 +221,7 @@ def _run_generate(
     # 4. Resolve policy and interactive ambiguities
     policy = HeurixPolicy.from_raw(context.policy_config)
     include_dependabot = policy.ci.include_dependabot
-    include_k8s = (policy.ci.include_k8s if policy.ci.include_k8s is not None else k8s) if k8s else False
+    include_k8s = (policy.ci.include_k8s if policy.ci.include_k8s is not None else k8s_by_default) if k8s else False
     headless = yes or non_interactive
 
     if not headless:
@@ -298,6 +304,9 @@ def _run_generate(
             merger.locked_action_refs = lock.locked_refs(rel_path) if lock and lock.covers(rel_path) else None
             try:
                 merged_content = merger.merge_yaml(existing_content, new_content) if non_destructive else new_content
+                if context.yaml_double_quotes:
+                    # The merger writes changed values in ruamel's single quotes.
+                    merged_content = prefer_double_quotes(merged_content, frozenset(existing_content.split("\n")))
             except YamlSyntaxError as e:
                 console.print(
                     Panel.fit(
@@ -516,7 +525,7 @@ def diff(
         "--format",
         "-f",
         value=True,
-        help="Report format: text, json, or sarif (for GitHub code scanning).",
+        help="Report format: text, json, sarif (for GitHub code scanning) or markdown (for PR comments).",
     ),
 )
 def check(
@@ -572,6 +581,8 @@ def check(
         print(render_json(findings))
     elif output_format == "sarif":
         print(render_sarif(findings))
+    elif output_format == "markdown":
+        print(render_markdown(findings, security=security, skipped=nothing), end="")
     else:
         _print_findings_text(findings, security=security, drift_checked=not nothing)
     raise Exit(1 if findings else 0)
@@ -608,6 +619,27 @@ def _print_finding(f: DriftFinding) -> None:
     tag = "" if f.rule_id == "drift" else f" [dim]{escape('[' + f.rule_id + ']')}[/dim]"
     console.print(f"[{color}][bold]{escape(where)}:[/bold] {escape(f.issue)}[/{color}]{tag}")
     console.print(f"  [dim]↳ Recommendation: {escape(f.recommendation)}[/dim]\n")
+
+
+@app.command(
+    option("path", "--path", "-p", value=True, help="Root directory of repository."),
+    option("diff", "--diff", "-d", help="Show a diff of the changes written."),
+)
+def fix(
+    path: str = ".",
+    diff: bool = False,
+) -> None:
+    """
+    Write the changes 'hx check' asks for, without prompts: the same files and policy it checks.
+    """
+    _run_generate(
+        path=path,
+        explain=False,
+        diff=diff,
+        yes=True,
+        non_interactive=True,
+        k8s_by_default=False,
+    )
 
 
 @app.command(

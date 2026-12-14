@@ -200,7 +200,7 @@ def test_packaging_wheel_homebrew_docker_and_workflows(tmp_path: Path) -> None:
     pyproject_data = tomllib.loads((REPO_ROOT / "pyproject.toml").read_text(encoding="utf-8"))
     project = pyproject_data["project"]
     assert project["name"] == "heurix"
-    assert project["version"] == "0.6.0"
+    assert project["version"] == "0.7.0"
     assert project["requires-python"] == ">=3.10"
     assert project["scripts"] == {"hx": "heurix.cli:app", "heurix": "heurix.cli:app"}
     assert "jinja2>=3.1.6" in project["dependencies"]
@@ -302,10 +302,14 @@ def test_packaging_wheel_homebrew_docker_and_workflows(tmp_path: Path) -> None:
         dep_name = re.split(r"[<>=!~;\[ ]", dep, maxsplit=1)[0]
         normalized = re.sub(r"[-_.]+", "-", dep_name).lower()
         assert normalized in resource_names, f"Homebrew formula missing resource for {dep_name}"
-    # No runtime dependency builds native code from source any more, so Homebrew needs no Rust.
-    assert 'depends_on "rust"' not in formula_text
-    for dropped in ("typer", "pydantic", "pydantic-core", "jsonschema", "rpds-py", "questionary", "prompt-toolkit"):
-        assert dropped not in resource_names, f"Homebrew formula still installs {dropped}"
+    dropped = ["jsonschema", "rpds-py", "questionary", "prompt-toolkit"]
+    # 0.7.0's sdist still depends on typer and pydantic (pydantic-core builds with Rust), so a
+    # formula for it must install them. Later releases need neither.
+    if tuple(int(n) for n in formula_tarball.group(1).split(".")) > (0, 7, 0):
+        dropped += ["typer", "pydantic", "pydantic-core"]
+        assert 'depends_on "rust"' not in formula_text
+    for name in dropped:
+        assert name not in resource_names, f"Homebrew formula still installs {name}"
     # Ensure broken assertion ('Heurix (hx)' checked against --help) is fixed
     assert 'assert_match "Heurix (hx)", shell_output("#{bin}/hx --help")' not in formula_text
     assert 'assert_match "Heurix (hx)", shell_output("#{bin}/hx --version")' in formula_text

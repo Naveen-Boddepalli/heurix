@@ -178,7 +178,8 @@ def test_bun_runs_the_test_script_not_the_builtin_runner(tmp_path: Path, lockfil
         tmp_path,
         {"package.json": _pkg({"test": "bunx playwright test", "build": "vite build"}), lockfile: ""},
     )
-    assert analyze_repository(root).get_language("node").test_cmd == "bun run test"
+    node = analyze_repository(root).get_language("node")
+    assert node.test_cmd is None and node.e2e_cmd == "bun run test"
     runs = [s.get("run") for s in _steps(_ci(root), "test")]
     assert "bun run test" in runs
     assert "bun test" not in runs
@@ -314,7 +315,7 @@ def test_old_generated_golangci_step_is_removed_without_a_config(tmp_path: Path)
     doc, out = _regenerate(_old_go_repo(tmp_path))
     assert _lint_step(_steps(doc, "test")) is None
     assert "Run golangci-lint" in out and "removed" in out
-    assert [s.get("run") for s in _steps(doc, "test")][-2:] == ["go build -v ./...", "go test -v -race -cover ./..."]
+    assert [s.get("run") for s in _steps(doc, "test")][-2:] == ["go build -v ./...", "go test -v -race ./..."]
 
 
 def test_old_generated_golangci_step_is_upgraded_with_a_v2_config(tmp_path: Path):

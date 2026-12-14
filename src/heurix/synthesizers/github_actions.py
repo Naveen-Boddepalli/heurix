@@ -31,6 +31,7 @@ ACTION_VERSIONS: dict[str, str] = {
     "pnpm/action-setup": "v6",
     "actions/setup-node": "v7",
     "oven-sh/setup-bun": "v2",
+    "denoland/setup-deno": "v2",
     "dtolnay/rust-toolchain": "stable",
     "Swatinem/rust-cache": "v2",
     "actions/setup-go": "v7",
@@ -94,6 +95,10 @@ class _BuildUnit:
     playwright_browsers: tuple[str, ...] = ()
     # Directory holding this crate's target/ (repo root for Cargo workspace members)
     cargo_target_root: str | None = None
+    # See MonorepoPackage.deps_build_cmd; runs from the repository root.
+    deps_build_cmd: str | None = None
+    # See LanguageContext.extra_runtimes: (runtime, version file or "").
+    extra_runtimes: tuple[tuple[str, str], ...] = ()
 
 
 def _normalize_working_dir(raw_path: str | None) -> str:
@@ -183,6 +188,8 @@ def _collect_build_units(context: ProjectContext) -> list[_BuildUnit]:
                 e2e_cmd=pkg.e2e_cmd,
                 playwright_browsers=tuple(pkg.playwright_browsers),
                 package_manager_spec_file=pkg.package_manager_spec_file,
+                deps_build_cmd=pkg.deps_build_cmd,
+                extra_runtimes=tuple(pkg.extra_runtimes.items()),
             )
         )
 
@@ -223,6 +230,7 @@ def _collect_build_units(context: ProjectContext) -> list[_BuildUnit]:
                 e2e_cmd=lang.e2e_cmd,
                 playwright_browsers=tuple(lang.playwright_browsers),
                 package_manager_spec_file=lang.package_manager_spec_file,
+                extra_runtimes=tuple(lang.extra_runtimes.items()),
             )
         )
 
@@ -460,6 +468,8 @@ def _build_step_env(
     effective_test_secrets: Sequence[str] | None,
     effective_deployment_secrets: set[str] | None,
     scoped_services: Sequence[ServiceRequirement] | None = None,
+    *,
+    require_database_url: bool = False,
 ) -> dict[str, str]:
     """Build SEC-02/SEC-03 filtered environment dictionary for test and E2E steps."""
     env_source = effective_env_vars if effective_env_vars is not None else context.env_vars
@@ -488,7 +498,7 @@ def _build_step_env(
             pg_db = quote(svc.env.get("POSTGRES_DB", "test_db") if svc.env else "test_db", safe="")
             if "DATABASE_URL" in ci_policy_env:
                 step_env["DATABASE_URL"] = str(ci_policy_env["DATABASE_URL"])
-            elif "DATABASE_URL" in step_env:
+            elif require_database_url or "DATABASE_URL" in step_env:
                 step_env["DATABASE_URL"] = f"postgresql://{pg_user}:{pg_pass}@localhost:5432/{pg_db}"
         elif "mongo" in svc_name or "mongo" in svc.image.lower():
             if "MONGO_URL" in ci_policy_env:
@@ -531,8 +541,23 @@ def _playwright_install_cmd(unit: _BuildUnit) -> str:
     return " ".join((base, *unit.playwright_browsers))
 
 
-def _build_e2e_steps(unit: _BuildUnit, step_env: dict[str, str]) -> list[dict[str, Any]]:
+def _build_e2e_steps(
+    unit: _BuildUnit, step_env: dict[str, str], context: ProjectContext, runner: str
+) -> list[dict[str, Any]]:
     """Build browser setup (when Playwright) and E2E execution step with SEC-03 isolated env."""
+    if context.compose_playwright and unit.working_dir == "frontend" and runner.startswith("ubuntu-"):
+        # Scope the Compose project to this attempt. Do not start the reverse proxy or deploy services.
+        compose = "docker compose -p hx-" + "${{ github.run_id }}-${{ github.run_attempt }}"
+        return [
+            {"name": name, "working-directory": ".", "run": f"{compose} {cmd}", **extra}
+            for name, cmd, extra in (
+                ("Build browser test services", "build backend playwright", {}),
+                ("Initialize browser test database", "run --rm backend bash scripts/prestart.sh", {}),
+                ("Start browser test services", "up -d --wait --wait-timeout 180 backend mailpit", {}),
+                ("Run E2E tests (playwright)", "run --rm playwright bun run test", {}),
+                ("Stop browser test services", "down", {"if": "always()"}),
+            )
+        ]
     e2e_steps: list[dict[str, Any]] = []
     if unit.e2e_test_runner == "playwright":
         e2e_steps.append(
@@ -841,6 +866,20 @@ def _build_runtime_setup_steps(
                 }
             )
 
+    for runtime, version_file in unit.extra_runtimes:
+        if runtime == "bun":
+            bun_with = {"bun-version-file": version_file} if version_file else {"bun-version": "latest"}
+            steps.append(_action("Set up Bun", "oven-sh/setup-bun", bun_with))
+        elif runtime == "deno":
+            deno_with = {"deno-version-file": version_file} if version_file else {"deno-version": "v2.x"}
+            steps.append(_action("Set up Deno", "denoland/setup-deno", deno_with))
+
+    if unit.deps_build_cmd:
+        deps_step: dict[str, Any] = {"name": "Build workspace dependencies", "run": unit.deps_build_cmd}
+        if unit.working_dir != ".":
+            deps_step["working-directory"] = "."
+        steps.append(deps_step)
+
     return steps
 
 
@@ -923,6 +962,7 @@ def _build_test_job_vm(
         effective_test_secrets,
         effective_deployment_secrets,
         scoped_services=scoped_services,
+        require_database_url=context.backend_prestart and unit.working_dir == "backend",
     )
 
     # Build and Lint steps (run build before lint for cpp to generate compile_commands.json)
@@ -966,6 +1006,33 @@ def _build_test_job_vm(
         if unit.build_cmd:
             steps.append(_build_cmd_step(unit, step_env))
 
+    if context.build_frontend_for_backend and unit.working_dir == "backend" and unit.language == "python":
+        frontend = next(p for p in context.monorepo_packages if p.path == "frontend")
+        spec = frontend.package_manager_spec_file
+        steps.append(
+            _build_action_step_vm(
+                "Set up Bun",
+                "oven-sh/setup-bun",
+                action_shas,
+                {"bun-version-file": spec} if spec else {"bun-version": "latest"},
+                action_versions=action_versions,
+            )
+        )
+        steps.extend(
+            [
+                {
+                    "name": "Install frontend dependencies",
+                    "working-directory": "frontend",
+                    "run": frontend.install_cmd or "bun install",
+                },
+                {"name": "Build frontend for backend", "working-directory": "frontend", "run": "bun run build"},
+            ]
+        )
+        if context.backend_prestart:
+            steps.append(
+                {"name": "Initialize backend database", "run": "uv run bash scripts/prestart.sh", "env": step_env}
+            )
+
     # Test step (SEC-02 env redaction + SEC-03 secret isolation)
     if unit.test_cmd:
         step_obj: dict[str, Any] = {
@@ -983,7 +1050,7 @@ def _build_test_job_vm(
         and unit.e2e_cmd
         and unit.e2e_cmd.strip() != (unit.test_cmd or "").strip()
     ):
-        steps.extend(_build_e2e_steps(unit, step_env))
+        steps.extend(_build_e2e_steps(unit, step_env, context, effective_runs_on))
 
     if post_steps:
         steps.extend(copy.deepcopy(step) for step in post_steps)
@@ -1032,7 +1099,7 @@ def _build_e2e_job_vm(
         effective_deployment_secrets,
         scoped_services=None,
     )
-    steps.extend(_build_e2e_steps(unit, step_env))
+    steps.extend(_build_e2e_steps(unit, step_env, context, effective_runs_on))
 
     if post_steps:
         steps.extend(copy.deepcopy(step) for step in post_steps)
@@ -1288,7 +1355,12 @@ class GitHubActionsSynthesizer(BaseSynthesizer):
         e2e_units = [u for u in units if u.e2e_test_runner and u.e2e_cmd]
         has_unit_and_e2e = has_unit_runner and bool(e2e_units)
         split_e2e = getattr(context, "split_e2e_jobs", None)
-        combined_e2e = split_e2e is False
+        separate_e2e = has_unit_and_e2e and split_e2e is not False
+
+        def _combine_e2e(unit: _BuildUnit) -> bool:
+            # With no separate E2E job, a package whose only tests are its E2E suite (its `test`
+            # script runs Playwright) runs them in its own job, which then installs the browsers.
+            return split_e2e is False or (unit.language == "node" and not separate_e2e and not unit.test_cmd)
 
         jobs_vm: dict[str, dict[str, Any]] = {}
         test_job_ids: list[str] = []
@@ -1332,7 +1404,7 @@ class GitHubActionsSynthesizer(BaseSynthesizer):
                     effective_env_vars=effective_env_vars,
                     effective_test_secrets=effective_test_secrets,
                     effective_deployment_secrets=effective_deployment_secrets,
-                    include_combined_e2e=combined_e2e,
+                    include_combined_e2e=_combine_e2e(units[0]),
                     action_versions=policy.ci.action_versions,
                 )
                 test_job_ids.append("test")
@@ -1361,12 +1433,12 @@ class GitHubActionsSynthesizer(BaseSynthesizer):
                         effective_env_vars=effective_env_vars,
                         effective_test_secrets=effective_test_secrets,
                         effective_deployment_secrets=effective_deployment_secrets,
-                        include_combined_e2e=combined_e2e,
+                        include_combined_e2e=_combine_e2e(unit),
                         action_versions=policy.ci.action_versions,
                     )
                     test_job_ids.append(job_id)
 
-            if has_unit_and_e2e and split_e2e is not False:
+            if separate_e2e:
                 e2e_used_ids: set[str] = set(jobs_vm.keys())
                 for e2e_unit in e2e_units:
                     if len(e2e_units) == 1 and "test-e2e" not in e2e_used_ids:

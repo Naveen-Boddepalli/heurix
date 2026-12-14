@@ -376,6 +376,7 @@ def test_build_step_gets_the_test_env(tmp_path: Path):
     test = next(s for s in steps if s.get("name") == "Run tests (node)")
     assert build["env"] == test["env"]
     assert build["env"]["COMPANY_NAME"] == "Vercel Inc."
+    assert "SHOPIFY_STORE_DOMAIN" not in build["env"]
     assert build["env"]["SHOPIFY_STOREFRONT_ACCESS_TOKEN"] == "${{ secrets.SHOPIFY_STOREFRONT_ACCESS_TOKEN }}"
     # Deployment credentials stay out of build and test steps.
     assert "VERCEL_TOKEN" not in build["env"]

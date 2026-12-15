@@ -13,8 +13,9 @@ import pytest
 from jinja2 import PackageLoader, StrictUndefined
 from jinja2.exceptions import SecurityError, UndefinedError
 from jinja2.sandbox import ImmutableSandboxedEnvironment
-from pydantic import BaseModel, Field
 from ruamel.yaml import YAML
+
+from heurix.core.model import Field, Model
 
 if sys.version_info >= (3, 11):
     import tomllib
@@ -160,7 +161,7 @@ def test_templating_choice_loader_and_sandbox_blocks_escapes(tmp_path: Path) -> 
         env.from_string('{{ mapping.update({"evil": 1}) }}').render(mapping={"a": 1})
 
 
-class _DummyStepModel(BaseModel):
+class _DummyStepModel(Model):
     python_version: str = Field(alias="python-version")
     cache: bool = True
     empty_ignored: str | None = None
@@ -197,7 +198,7 @@ def test_templating_yaml_filters_and_roundtrip_normalization(tmp_path: Path) -> 
     assert yaml_inline_list(["true", "8000", "${{ matrix.os }}"]) == "['true', '8000', ${{ matrix.os }}]"
     assert yaml_inline_list([]) == "[]"
 
-    # yaml_block recursive Pydantic BaseModel & indentation
+    # yaml_block recursive Model & indentation
     model = _DummyStepModel(**{"python-version": "3.10", "cache": True})
     block_out = yaml_block({"with": model, "items": ["1.20", "true"]}, indent=4)
     assert "    with:\n      python-version: '3.10'\n      cache: true" in block_out

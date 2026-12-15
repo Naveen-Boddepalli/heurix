@@ -8,8 +8,8 @@ from pathlib import Path
 
 import pytest
 from ruamel.yaml import YAML
-from typer.testing import CliRunner
 
+from cli_runner import CliRunner
 from heurix.cli import app
 from heurix.core.drift import DriftDetector
 from heurix.core.lockfile import LockfileError, load_lockfile, workflow_action_refs

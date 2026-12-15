@@ -13,8 +13,8 @@ from urllib.parse import urlparse
 
 import pytest
 from ruamel.yaml import YAML
-from typer.testing import CliRunner
 
+from cli_runner import CliRunner
 from heurix.cli import app
 from heurix.core.context import ServiceRequirement
 from heurix.detectors.service_reconciler import resolve_compose_value, service_kind

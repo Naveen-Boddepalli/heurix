@@ -11,6 +11,9 @@ Upgrading: these fixes come from running the CI that Heurix 0.7.0 generated for 
 - **`hx fix`** writes the changes `hx check` reports as drift without prompts. Unlike `hx generate`, it writes Kubernetes manifests only when `.heurix.toml` asks for them, as `hx check` does.
 - **`hx check --format markdown`** prints the report as Markdown for pull request comments and job summaries.
 
+### Changed
+- **`typer` and `pydantic` are no longer dependencies.** The command line now uses a small built-in parser that follows the same rules (same flags, `--opt=value` and `-dy` forms, error messages and exit codes), and settings are checked by a small built-in model layer that gives the same `.heurix.toml` warnings as before. Together with 0.7.0's `jsonschema` and `questionary` changes, a fresh `pip install heurix` drops from 25 packages and about 42 MB to 9 packages and about 18 MB, with no compiled dependencies other than MarkupSafe's optional speed-up. `hx` starts about 100 ms faster, and the Homebrew formula no longer needs Rust to build. `--help` keeps the same layout, with small spacing differences.
+
 ### Fixed
 - **Full-stack FastAPI tests** now build Vite assets in the Python job when the application serves them. For projects with a matching Compose browser service, the Ubuntu Playwright job starts the backend and mail service and waits for readiness.
 - **Cloud comparisons** can follow a single push with `--manifest`. The harness records the selected commit IDs alongside results and collects colored failure logs without terminal controls.

@@ -6,8 +6,7 @@ from __future__ import annotations
 
 from pathlib import Path
 
-from typer.testing import CliRunner
-
+from cli_runner import CliRunner
 from heurix.cli import app
 
 runner = CliRunner()

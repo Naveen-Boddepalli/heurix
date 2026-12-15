@@ -9,7 +9,7 @@ Heurix enforces a strict unidirectional data pipeline across five decoupled laye
 [ 2. Modular Detectors ] (Python, Node, Rust, Go, C++, Docker, Env, Cloud)
         │
         ▼
-[ 3. ProjectContext IR ] (Strongly-typed Pydantic Intermediate Representation)
+[ 3. ProjectContext IR ] (Strongly-typed Intermediate Representation)
         │
         ▼
 [ 4. Synthesizers ]      (GitHub Actions, Dependabot, Kubernetes + SmartMerger)

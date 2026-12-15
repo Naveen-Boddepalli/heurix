@@ -15,8 +15,8 @@ from pathlib import Path
 from typing import Any
 
 import pytest
-from typer.testing import CliRunner
 
+from cli_runner import CliRunner
 from heurix.cli import app
 from heurix.core.versions import parse_version, satisfies_range, versions_match
 

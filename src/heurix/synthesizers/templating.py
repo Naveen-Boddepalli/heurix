@@ -12,8 +12,9 @@ from typing import Any
 from jinja2 import ChoiceLoader, FileSystemLoader, PackageLoader, StrictUndefined
 from jinja2.loaders import split_template_path
 from jinja2.sandbox import ImmutableSandboxedEnvironment
-from pydantic import BaseModel
 from ruamel.yaml import YAML
+
+from heurix.core.model import Model
 
 
 def _make_yaml() -> YAML:
@@ -26,8 +27,8 @@ def _make_yaml() -> YAML:
 
 
 def _to_plain_data(obj: Any) -> Any:
-    """Recursively convert Pydantic models and nested structures into plain Python primitives."""
-    if isinstance(obj, BaseModel):
+    """Recursively convert models and nested structures into plain Python primitives."""
+    if isinstance(obj, Model):
         return obj.model_dump(by_alias=True, exclude_none=True)
     if isinstance(obj, dict):
         return {k: _to_plain_data(v) for k, v in obj.items()}

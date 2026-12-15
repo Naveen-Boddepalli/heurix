@@ -258,7 +258,13 @@ def test_packaging_wheel_homebrew_docker_and_workflows(tmp_path: Path) -> None:
         assert f"Version: {project['version']}" in metadata_text
         assert "Requires-Python: >=3.10" in metadata_text
         assert "Requires-Dist: jinja2>=3.1.6" in metadata_text
-        assert "Requires-Dist: typer>=0.12.0" in metadata_text
+        assert "Requires-Dist: rich>=13.0.0" in metadata_text
+        # Heavy dependencies Heurix dropped must not come back as requirements.
+        required = [
+            line for line in metadata_text.splitlines() if line.startswith("Requires-Dist:") and "extra ==" not in line
+        ]
+        for dropped in ("typer", "pydantic", "jsonschema", "questionary"):
+            assert not any(dropped in line for line in required), f"{dropped} is a runtime dependency again"
 
         entry_points_names = [n for n in names if n.endswith(".dist-info/entry_points.txt")]
         assert len(entry_points_names) == 1
@@ -296,7 +302,14 @@ def test_packaging_wheel_homebrew_docker_and_workflows(tmp_path: Path) -> None:
         dep_name = re.split(r"[<>=!~;\[ ]", dep, maxsplit=1)[0]
         normalized = re.sub(r"[-_.]+", "-", dep_name).lower()
         assert normalized in resource_names, f"Homebrew formula missing resource for {dep_name}"
-    assert 'depends_on "rust" => :build' in formula_text
+    dropped = ["jsonschema", "rpds-py", "questionary", "prompt-toolkit"]
+    # 0.7.0's sdist still depends on typer and pydantic (pydantic-core builds with Rust), so a
+    # formula for it must install them. Later releases need neither.
+    if tuple(int(n) for n in formula_tarball.group(1).split(".")) > (0, 7, 0):
+        dropped += ["typer", "pydantic", "pydantic-core"]
+        assert 'depends_on "rust"' not in formula_text
+    for name in dropped:
+        assert name not in resource_names, f"Homebrew formula still installs {name}"
     # Ensure broken assertion ('Heurix (hx)' checked against --help) is fixed
     assert 'assert_match "Heurix (hx)", shell_output("#{bin}/hx --help")' not in formula_text
     assert 'assert_match "Heurix (hx)", shell_output("#{bin}/hx --version")' in formula_text

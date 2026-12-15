@@ -12,18 +12,16 @@ import re
 from collections.abc import Mapping, Sequence
 from typing import Annotated, Any, Literal
 
-from pydantic import (
+from heurix.core.context import ProjectContext
+from heurix.core.model import (
     AfterValidator,
-    BaseModel,
     BeforeValidator,
-    ConfigDict,
     Field,
+    Model,
     ValidationError,
     field_validator,
     model_validator,
 )
-
-from heurix.core.context import ProjectContext
 
 # Canonical SEC-02 sensitive environment variable keywords (matching env_detector.py)
 SENSITIVE_KEYWORDS: tuple[str, ...] = (
@@ -152,8 +150,8 @@ _PathPattern = Annotated[str, AfterValidator(_validate_non_empty_str), AfterVali
 _StrictInt = Annotated[int, BeforeValidator(_reject_bool_for_int)]
 
 
-class _PolicyBase(BaseModel):
-    model_config = ConfigDict(extra="ignore", populate_by_name=True)
+class _PolicyBase(Model):
+    """Policy sections ignore unknown keys and accept both field names and aliases ('if' / 'if_')."""
 
 
 class EnginePolicy(_PolicyBase):
@@ -427,7 +425,7 @@ def _resolve_dict_key(mapping: dict[Any, Any], segment: Any) -> tuple[bool, Any]
 
 
 def _prune_loc(target: Any, loc: tuple[Any, ...]) -> bool:
-    """Delete a single invalid leaf entry addressed by Pydantic ValidationError loc."""
+    """Delete a single invalid leaf entry addressed by a ValidationError loc."""
     if not loc:
         return False
 

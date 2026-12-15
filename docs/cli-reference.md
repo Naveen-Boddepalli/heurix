@@ -44,7 +44,7 @@ hx diff --path . --k8s
 
 ## `hx fix`
 
-Writes the changes `hx check` asks for, without prompts. It's `hx generate --yes --no-explain` limited to what `hx check` checks: Kubernetes manifests are written only when `.heurix.toml` sets `include_k8s = true`, while `hx generate` writes them by default for containerized projects.
+Writes the changes `hx check` asks for, without prompts. It's `hx generate --yes --no-explain` limited to what `hx check` checks: Kubernetes manifests are written only when `.heurix.toml` sets `include_k8s = true`, while `hx generate` also writes them when the repository asks in another way (a `[kubernetes]` section or earlier `k8s/` output).
 
 ```bash
 hx fix [--path .] [--diff]

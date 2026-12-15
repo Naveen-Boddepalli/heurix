@@ -77,6 +77,8 @@ runner = "ubuntu-latest"
 
 [ci]
 include_dependabot = true
+# Generate k8s/ for the Dockerfile (a Dockerfile alone doesn't)
+include_k8s = true
 # Skip CI when a change only touches docs (new in 0.3.0)
 paths_ignore = ["docs/**", "**/*.md"]
 # paths = ["src/**", "tests/**"]

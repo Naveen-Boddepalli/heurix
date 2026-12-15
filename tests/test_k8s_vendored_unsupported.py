@@ -20,7 +20,7 @@ from ruamel.yaml import YAML
 from cli_runner import CliRunner
 from heurix.cli import app
 from heurix.core.context import ContainerContext, LanguageContext, ProjectContext
-from heurix.detectors import analyze_repository
+from heurix.detectors import K8S_NO_INTENT, analyze_repository
 from heurix.detectors.docker_detector import is_app_dockerfile
 from heurix.detectors.node_detector import _strip_js_comments
 from heurix.synthesizers.kubernetes import KubernetesSynthesizer, _image_uid
@@ -236,10 +236,15 @@ def test_existing_manifests_skip_generation(tmp_path: Path):
 
 def test_heurix_manifests_and_test_fixtures_do_not_skip_generation(tmp_path: Path):
     fixture = "apiVersion: v1\nkind: Service\nmetadata:\n  name: fixture\n"
-    _write(tmp_path, {**PYTHON_APP, "Dockerfile": "FROM python:3.12\n", "tests/data/svc.yaml": fixture})
+    policy = "[ci]\ninclude_k8s = true\n"
+    _write(
+        tmp_path,
+        {**PYTHON_APP, "Dockerfile": "FROM python:3.12\n", "tests/data/svc.yaml": fixture, ".heurix.toml": policy},
+    )
     _generate(tmp_path)
     assert (tmp_path / "k8s" / "deployment.yaml").exists()
-    # Regenerating over Heurix's own manifests still works.
+    # Regenerating over Heurix's own manifests still works, and they count as asking for Kubernetes.
+    (tmp_path / ".heurix.toml").unlink()
     _generate(tmp_path)
     assert (tmp_path / "k8s" / "deployment.yaml").exists()
 
@@ -335,7 +340,14 @@ def test_regenerating_drops_run_as_non_root_for_a_root_image(tmp_path: Path):
 
 
 def test_unsupported_language_with_dockerfile_gets_no_empty_ci_job(tmp_path: Path):
-    _write(tmp_path, {"pom.xml": "<project/>\n", "Dockerfile": "FROM eclipse-temurin:21\nUSER 1000\nEXPOSE 8080\n"})
+    _write(
+        tmp_path,
+        {
+            "pom.xml": "<project/>\n",
+            "Dockerfile": "FROM eclipse-temurin:21\nUSER 1000\nEXPOSE 8080\n",
+            ".heurix.toml": "[ci]\ninclude_k8s = true\n",
+        },
+    )
     out = _generate(tmp_path)
     assert "No CI workflow: found pom.xml (Java (Maven)), which Heurix doesn't support yet" in out
     assert not (tmp_path / ".github" / "workflows").exists()
@@ -419,3 +431,58 @@ def test_uv_job_sets_python_once(tmp_path: Path):
     assert uv is not None and str(uv["with"]["python-version"]) == "3.13"
     res = runner.invoke(app, ["check", "--path", str(tmp_path), "--format", "json"])
     assert json.loads(res.stdout)["findings"] == []
+
+
+# --- Kubernetes only when the repository asks for it ----------------------------------------------
+
+
+def test_dockerfile_alone_gets_no_kubernetes_manifests(tmp_path: Path):
+    _write(tmp_path, {**PYTHON_APP, "Dockerfile": "FROM python:3.12\nEXPOSE 8000\n"})
+    assert analyze_repository(tmp_path).k8s_skip_reason == K8S_NO_INTENT
+    out = _generate(tmp_path)
+    assert not (tmp_path / "k8s").exists()
+    assert (tmp_path / ".github" / "workflows" / "ci.yml").exists()
+    assert "No Kubernetes manifests: nothing in the repository asks for them" in out
+    assert "include_k8s = true" in out
+
+
+@pytest.mark.parametrize(
+    "policy",
+    ["[ci]\ninclude_k8s = true\n", "[kubernetes]\nport = 8000\n", "[k8s]\nport = 8000\n"],
+    ids=["include_k8s", "kubernetes-section", "k8s-alias"],
+)
+def test_policy_that_asks_for_kubernetes_gets_manifests(tmp_path: Path, policy: str):
+    _write(tmp_path, {**PYTHON_APP, "Dockerfile": "FROM python:3.12\nEXPOSE 8000\n", ".heurix.toml": policy})
+    assert analyze_repository(tmp_path).k8s_skip_reason is None
+    _generate(tmp_path)
+    assert (tmp_path / "k8s" / "deployment.yaml").exists()
+
+
+def test_include_k8s_false_or_empty_section_does_not_ask_for_kubernetes(tmp_path: Path):
+    _write(tmp_path, {**PYTHON_APP, "Dockerfile": "FROM python:3.12\n", ".heurix.toml": "[ci]\ninclude_k8s = false\n"})
+    assert analyze_repository(tmp_path).k8s_skip_reason == K8S_NO_INTENT
+    (tmp_path / ".heurix.toml").write_text("[kubernetes]\n", encoding="utf-8")
+    assert analyze_repository(tmp_path).k8s_skip_reason == K8S_NO_INTENT
+
+
+def test_hand_written_k8s_folder_is_not_heurix_output(tmp_path: Path):
+    # Someone else's k8s/ is the repository's own manifests, which skip generation for that reason instead.
+    deployment = "apiVersion: apps/v1\nkind: Deployment\nmetadata:\n  name: app\n"
+    _write(tmp_path, {**PYTHON_APP, "Dockerfile": "FROM python:3.12\n", "k8s/app.yaml": deployment})
+    reason = analyze_repository(tmp_path).k8s_skip_reason
+    assert reason is not None and "already has Kubernetes manifests (k8s/app.yaml)" in reason
+
+
+def test_no_kubernetes_prompt_when_manifests_would_be_skipped(tmp_path: Path):
+    from heurix.ui.prompts import resolve_context_ambiguities
+
+    _write(tmp_path, {**PYTHON_APP, "Dockerfile": "FROM python:3.12\n"})
+    context = analyze_repository(tmp_path)
+
+    def _forbid(**_kwargs: Any) -> bool:
+        raise AssertionError("k8s prompt asked although the manifests would be skipped")
+
+    _, include_k8s = resolve_context_ambiguities(
+        context, include_k8s=True, k8s_policy_explicit=False, services_policy_explicit=False, k8s_prompt=_forbid
+    )
+    assert include_k8s is True

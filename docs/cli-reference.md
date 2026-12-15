@@ -24,7 +24,7 @@ hx generate [OPTIONS]
 | `--dry-run` | | `False` | Preview generated outputs without modifying disk. |
 | `--diff` | `-d` | `False` | Display a colorized diff of proposed changes. |
 | `--yes` | `-y` | `False` | Non-interactive mode; apply merged changes without prompts. |
-| `--k8s / --no-k8s` | | `True` | Synthesize Kubernetes manifests when containerized or framework-backed. |
+| `--k8s / --no-k8s` | | `True` | Synthesize Kubernetes manifests when the repository has a Dockerfile and asks for them (`[kubernetes]` or `[ci] include_k8s = true` in `.heurix.toml`, or earlier `k8s/` output). |
 
 When an existing file conflicts with newly synthesized content (in interactive mode without `--yes` or `--dry-run`), Heurix prompts for resolution:
 - **Apply merged changes** (`SmartMerger` AST round-trip merge)
@@ -44,7 +44,7 @@ hx diff --path . --k8s
 
 ## `hx fix`
 
-Writes the changes `hx check` asks for, without prompts. It's `hx generate --yes --no-explain` limited to what `hx check` checks: Kubernetes manifests are written only when `.heurix.toml` sets `include_k8s = true`, while `hx generate` writes them by default for containerized projects.
+Writes the changes `hx check` asks for, without prompts. It's `hx generate --yes --no-explain` limited to what `hx check` checks: Kubernetes manifests are written only when `.heurix.toml` sets `include_k8s = true`, while `hx generate` also writes them when the repository asks in another way (a `[kubernetes]` section or earlier `k8s/` output).
 
 ```bash
 hx fix [--path .] [--diff]

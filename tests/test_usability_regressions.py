@@ -61,6 +61,7 @@ def test_vercel_deploy_secrets_stay_out_of_kubernetes_secret(tmp_path: Path):
     _write(tmp_path, "vercel.json", '{"framework": "nextjs"}')
     _write(tmp_path, "Dockerfile", "FROM node:20\nEXPOSE 3000\n")
     _write(tmp_path, ".env.example", "API_TOKEN=\n")
+    _write(tmp_path, ".heurix.toml", "[ci]\ninclude_k8s = true\n")
     doc = _generate(tmp_path)
     assert "deploy_vercel" in doc["jobs"]
     secret = (tmp_path / "k8s" / "secret.yaml").read_text(encoding="utf-8")
@@ -82,7 +83,9 @@ def test_init_keeps_kubernetes_on_when_manifests_exist(tmp_path: Path):
     _write(tmp_path, "requirements.txt", "flask\n")
     _write(tmp_path, "app.py", "x = 1\n")
     _write(tmp_path, "Dockerfile", "FROM python:3.12\n")
+    _write(tmp_path, ".heurix.toml", "[kubernetes]\nport = 8000\n")
     _generate(tmp_path)
+    (tmp_path / ".heurix.toml").unlink()
     assert _invoke("init", "--path", str(tmp_path), "--no-hooks", "--yes").exit_code == 0
     assert "include_k8s = true" in (tmp_path / ".heurix.toml").read_text(encoding="utf-8")
 

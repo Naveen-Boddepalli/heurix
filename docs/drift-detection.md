@@ -59,7 +59,7 @@ The action installs the Heurix version at the ref you pin, unless you set `versi
 |-------|---------|-------------|
 | `path` | `.` | Root directory of the repository to check. |
 | `security` | `true` | Also run the security audit (`--security`). |
-| `format` | `text` | `text`, `json` or `sarif`. |
+| `format` | `text` | `text`, `json`, `sarif` or `markdown`. |
 | `output-file` | (log) | Write the report to this file instead of the job log. |
 | `fail-on-findings` | `true` | Set to `false` to let later steps run (for example a SARIF upload) and read the `exit-code` output instead. Invalid input still fails the step. |
 | `version` | (action ref) | Install this Heurix version from PyPI instead, e.g. `0.8.0`. `comment` and `fix-pr` need a version with `hx fix`. |

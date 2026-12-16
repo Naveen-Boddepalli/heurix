@@ -4,7 +4,12 @@ All notable changes to Heurix (`hx`) are documented here.
 
 ## 0.8.0 — 2026-12-16
 
-Upgrading: these fixes come from running the CI that Heurix 0.7.0 generated for 12 of the test repositories on GitHub Actions; 6 failed. Re-running `hx generate` updates the generated steps listed below and names each one it changes or removes.
+### Upgrading from 0.7.0
+
+1. Run `hx generate --dry-run --diff` to review changes to generated jobs, then run `hx generate` to apply them. Check any custom environment values and preserved steps before committing.
+2. For Kubernetes drift checks and repairs, set `include_k8s = true` under `[ci]` in `.heurix.toml`. Existing generated manifests can still be refreshed by `hx generate` without this setting.
+3. Run `hx check --format markdown` to review drift. `hx fix --diff` **writes** repairs and shows the changes. Review the diff and run `hx check` again. Security and lockfile findings need separate attention.
+4. To enable comments or fix pull requests, pin the Action to the 0.8.0 release commit once available. Remove any older `version` override or update it to `0.8.0`. Both modes are off by default.
 
 ### Added
 - **The GitHub Action can comment on pull requests and open pull requests that fix drift.** `comment: true` posts the `hx check` report on a pull request and updates that one comment on later pushes. `fix-pr: true` runs `hx fix` on push, schedule or `workflow_dispatch` events and opens or updates a pull request from `heurix/fix`, and closes it once the drift is gone. GitHub's built-in `GITHUB_TOKEN` can't push changes to `.github/workflows/`, so pass a token with the Workflows permission as `token`. When a push is refused, the step says which permission is missing and the job summary shows the diff. Findings now fail the action's last step instead of the check step, so the comment and pull request come first.

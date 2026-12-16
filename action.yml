@@ -15,7 +15,7 @@ inputs:
     required: false
     default: "true"
   format:
-    description: Report format, one of text, json or sarif.
+    description: Report format, one of text, json, sarif or markdown.
     required: false
     default: text
   output-file:

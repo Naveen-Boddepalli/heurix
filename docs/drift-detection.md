@@ -59,10 +59,10 @@ The action installs the Heurix version at the ref you pin, unless you set `versi
 |-------|---------|-------------|
 | `path` | `.` | Root directory of the repository to check. |
 | `security` | `true` | Also run the security audit (`--security`). |
-| `format` | `text` | `text`, `json` or `sarif`. |
+| `format` | `text` | `text`, `json`, `sarif` or `markdown`. |
 | `output-file` | (log) | Write the report to this file instead of the job log. |
 | `fail-on-findings` | `true` | Set to `false` to let later steps run (for example a SARIF upload) and read the `exit-code` output instead. Invalid input still fails the step. |
-| `version` | (action ref) | Install this Heurix version from PyPI instead, e.g. `0.7.0`. `comment` and `fix-pr` need a version with `hx fix`. |
+| `version` | (action ref) | Install this Heurix version from PyPI instead, e.g. `0.8.0`. `comment` and `fix-pr` need a version with `hx fix`. |
 | `comment` | `false` | On pull request events, post the report as a comment and update it on later pushes. See [below](#comment-on-pull-requests). |
 | `fix-pr` | `false` | On push, schedule and `workflow_dispatch` events, open or update a pull request with the changes `hx fix` writes. See [below](#open-pull-requests-that-fix-drift). |
 | `fix-branch` | `heurix/fix` | Branch the fix pull request comes from. |
@@ -165,7 +165,7 @@ Workflows Heurix generates have no findings except `unpinned-uses` for third-par
 ```json
 {
   "tool": "heurix",
-  "version": "0.7.0",
+  "version": "0.8.0",
   "summary": { "total": 1, "errors": 0, "warnings": 1 },
   "findings": [
     {

@@ -61,8 +61,9 @@ Run it before a release and when you change detection or merging. Compare with a
 ```bash
 python scripts/realworld/cloud.py push --dry-run   # stage locally, nothing on GitHub
 python scripts/realworld/cloud.py push             # create or force-push the scratch repos
-python scripts/realworld/cloud.py status
-python scripts/realworld/cloud.py collect          # job results, failed steps, log tails, scorecard
+manifest=/path/printed/by/push.json
+python scripts/realworld/cloud.py status --manifest "$manifest"
+python scripts/realworld/cloud.py collect --manifest "$manifest"
 python scripts/realworld/cloud.py archive          # when you're done
 ```
 
@@ -72,6 +73,22 @@ out of the comparison. Without that option, both commands use the latest shared 
 The results directory includes a copy of the selected manifest. For workflows that filter
 pushes by path and include `.github/workflows/**`, the scratch copy gets a unique YAML
 comment so a repeat run changes the workflow file.
+
+### Release comparison
+
+Start from a clean checkout of the candidate with its editable install active. Record
+`git rev-parse HEAD` and `hx --version` together. The manifest identifies the scratch
+commits and upstream pins, but the version string alone can cover several Heurix revisions.
+Run the dry run first. After approval for the GitHub changes and runner minutes, push
+the full list once without `--only`. Check that all 12 entries are present before using
+that manifest. A partial push can still produce a valid manifest.
+
+Wait for every run to finish, then save `_cloud.md`, `manifest.json` and the per-repository
+JSON files with the candidate SHA. Review missing, skipped and failed jobs even when
+`collect` exits successfully. Report repository and job totals separately. Keep retries
+separate and repeat the full batch after generator changes. For a formatting failure,
+run the same check on the untouched upstream pin and on the generated tree. Keep the
+upstream check enabled and record any pre-existing failures.
 
 ## Docs and the website
 

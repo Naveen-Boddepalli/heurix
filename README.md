@@ -29,10 +29,10 @@ jobs:
       - uses: actions/checkout@v7
         with:
           persist-credentials: false
-      - uses: Naveen-Boddepalli/heurix@8434741262f31792177f05568c31775ac6a46635  # v0.7.0
+      - uses: Naveen-Boddepalli/heurix@ba24043d2d0f9f6dc3a2e014ff8eb85075438a7d  # v0.8.0
 ```
 
-The examples pin v0.7.0 by its commit SHA, as `hx check --security` recommends for any third-party action; Dependabot keeps the SHA and its `# v0.7.0` comment up to date. You can also use the tag `@v0.7.0`, or `@v0` to follow every 0.x release. To show findings in the **Security → Code scanning** tab, write a SARIF report and upload it before failing the job:
+The examples pin v0.8.0 by its commit SHA, as `hx check --security` recommends for any third-party action; Dependabot keeps the SHA and its `# v0.8.0` comment up to date. You can also use the tag `@v0.8.0`, or `@v0` to follow every 0.x release. To show findings in the **Security → Code scanning** tab, write a SARIF report and upload it before failing the job:
 
 ```yaml
     permissions:
@@ -43,7 +43,7 @@ The examples pin v0.7.0 by its commit SHA, as `hx check --security` recommends f
         with:
           persist-credentials: false
       - id: heurix
-        uses: Naveen-Boddepalli/heurix@8434741262f31792177f05568c31775ac6a46635  # v0.7.0
+        uses: Naveen-Boddepalli/heurix@ba24043d2d0f9f6dc3a2e014ff8eb85075438a7d  # v0.8.0
         with:
           format: sarif
           output-file: heurix.sarif
@@ -214,7 +214,7 @@ hx fix
 
 In GitHub Actions you can also use Heurix as an action; see [docs/drift-detection.md](docs/drift-detection.md#github-action) for its inputs:
 ```yaml
-- uses: Naveen-Boddepalli/heurix@8434741262f31792177f05568c31775ac6a46635  # v0.7.0
+- uses: Naveen-Boddepalli/heurix@ba24043d2d0f9f6dc3a2e014ff8eb85075438a7d  # v0.8.0
   with:
     security: true
 ```

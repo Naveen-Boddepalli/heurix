@@ -48,7 +48,7 @@ The repository is also a composite GitHub Action that installs Heurix and runs `
 - uses: actions/checkout@v7
   with:
     persist-credentials: false
-- uses: Naveen-Boddepalli/heurix@8434741262f31792177f05568c31775ac6a46635  # v0.7.0
+- uses: Naveen-Boddepalli/heurix@ba24043d2d0f9f6dc3a2e014ff8eb85075438a7d  # v0.8.0
   with:
     security: true
 ```
@@ -212,7 +212,7 @@ jobs:
 With the GitHub Action, replace the `pipx install` and `hx check` steps with:
 
 ```yaml
-      - uses: Naveen-Boddepalli/heurix@8434741262f31792177f05568c31775ac6a46635  # v0.7.0
+      - uses: Naveen-Boddepalli/heurix@ba24043d2d0f9f6dc3a2e014ff8eb85075438a7d  # v0.8.0
         with:
           format: sarif
           output-file: heurix.sarif

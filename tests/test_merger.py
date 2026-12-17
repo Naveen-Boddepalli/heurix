@@ -1546,3 +1546,26 @@ jobs:
         merger = SmartMerger(harden=harden)
         assert merger.merge_yaml(existing, _HARDENED_NEW_WF) == existing
         assert merger.hardened == []
+
+
+def test_repeated_merge_keeps_first_step_marker_and_custom_job_comment():
+    generated = """name: CI
+jobs:
+  test:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v7
+      - run: pytest
+"""
+    for marker in ("# @heurix:preserve", "# @autoyaml:preserve"):
+        existing = generated.replace("      - uses:", f"      {marker}\n      - uses:")
+        existing += """  # custom job
+  custom:
+    runs-on: ubuntu-latest
+    steps:
+      - run: echo hello
+"""
+        merged = SmartMerger().merge_yaml(existing, generated)
+        assert merged.count(marker) == merged.count("# custom job") == 1
+        assert "echo hello" in merged
+        assert SmartMerger().merge_yaml(merged, generated) == merged

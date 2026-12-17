@@ -53,6 +53,17 @@ def _str_or_none(value: Any) -> str | None:
     return value if isinstance(value, str) and value.strip() else None
 
 
+def _register_target(context: ProjectContext, target: DeploymentTarget) -> None:
+    """Keep provider credentials out of test jobs, including previously discovered defaults."""
+    context.deployment_targets.append(target)
+    for key in target.required_secrets:
+        if key not in context.deployment_secrets:
+            context.deployment_secrets.append(key)
+        context.env_vars.pop(key, None)
+    context.test_secrets = [key for key in context.test_secrets if key not in target.required_secrets]
+    context.sync_required_secrets()
+
+
 class CloudDetector(BaseDetector):
     """
     Detects cloud deployment targets such as Vercel, Firebase and Netlify,
@@ -89,10 +100,6 @@ class CloudDetector(BaseDetector):
                 features.append("serverless")
 
             vercel_secrets = ["VERCEL_TOKEN", "VERCEL_ORG_ID", "VERCEL_PROJECT_ID"]
-            for s in vercel_secrets:
-                if s not in context.required_secrets:
-                    context.required_secrets.append(s)
-
             target = DeploymentTarget(
                 platform="vercel",
                 config_file="vercel.json" if indexer.has_file("vercel.json") else ".vercel",
@@ -102,7 +109,7 @@ class CloudDetector(BaseDetector):
                 preview_deploy_cmd="vercel",
                 required_secrets=vercel_secrets,
             )
-            context.deployment_targets.append(target)
+            _register_target(context, target)
             context.add_explain(
                 f"Detected Vercel target (project: '{project_name}', framework: {framework or 'auto'}, features: {features})"
             )
@@ -131,10 +138,6 @@ class CloudDetector(BaseDetector):
                 features.append("hosting")
 
             firebase_secrets = ["FIREBASE_SERVICE_ACCOUNT"]
-            for s in firebase_secrets:
-                if s not in context.required_secrets:
-                    context.required_secrets.append(s)
-
             deploy_cmd = "firebase deploy"
             if len(features) == 1 and "hosting" in features:
                 deploy_cmd = "firebase deploy --only hosting"
@@ -148,7 +151,7 @@ class CloudDetector(BaseDetector):
                 preview_deploy_cmd="firebase hosting:channel:deploy preview",
                 required_secrets=firebase_secrets,
             )
-            context.deployment_targets.append(target)
+            _register_target(context, target)
             context.add_explain(f"Detected Firebase target (project: '{project_id}', features: {features})")
 
         # 3. Detect Netlify
@@ -169,10 +172,6 @@ class CloudDetector(BaseDetector):
             ):
                 features.append("edge-functions")
 
-            for s in NETLIFY_SECRETS:
-                if s not in context.required_secrets:
-                    context.required_secrets.append(s)
-
             # `netlify deploy --build` runs [build].command and publishes [build].publish, the
             # same build Netlify's own Git integration would run.
             target = DeploymentTarget(
@@ -184,7 +183,7 @@ class CloudDetector(BaseDetector):
                 preview_deploy_cmd="netlify deploy --build",
                 required_secrets=list(NETLIFY_SECRETS),
             )
-            context.deployment_targets.append(target)
+            _register_target(context, target)
             build_cmd = _str_or_none(build.get("command"))
             publish = _str_or_none(build.get("publish"))
             context.add_explain(

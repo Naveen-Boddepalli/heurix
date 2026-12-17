@@ -144,3 +144,24 @@ Whenever Heurix updates an existing `.github/workflows/ci.yml`, it uses `ruamel.
         if: failure()
         uses: slackapi/slack-github-action@v1
 ```
+
+## Upgrading to 1.0
+
+Start from a clean checkout. Keep your existing `.heurix.toml` and preview the proposed changes with `hx generate --dry-run --diff`. To accept them, run `hx generate`, review the Git diff and run `hx check`. Use `hx check --security` for a separate review of workflow security. Both `hx fix` and `hx fix --diff` write files. Review preserved steps and manually resolve findings outside the generator's control.
+
+- **Bun projects** can keep their Node compatibility declarations. A Bun-only job needs no additional Node step. Explicit Node setup steps still need a compatible version.
+- **Deployment credentials** for Vercel, Firebase and Netlify belong to deploy jobs. Use distinct test credentials if your tests previously depended on the same names.
+- **Kubernetes** generation follows project intent. Set `include_k8s = true` under `[ci]` to include Kubernetes in both drift checks and repairs.
+- **GitHub Action** users should pin the published release commit and review any explicit `version` override. An override selects the CLI from PyPI independently of the Action revision. Existing SHA pins stay on their original release.
+
+### Compatibility during 1.x
+
+Within 1.x, documented commands, flags, configuration keys and Action inputs and outputs retain their meanings. Deprecated interfaces will be documented in the changelog before removal in a major release. The same policy applies to existing fields and types in JSON scan and check reports. Consumers should accept new fields and findings. For `hx check`, exit 0 means no findings, 1 indicates findings or a failed check, and 2 indicates invalid usage. Parse JSON for details instead of matching console text.
+
+Generated YAML, inferred defaults, diagnostics and private Python APIs can change as detectors improve. Review diffs when upgrading. To roll back, reinstall the previous package version, restore the prior Action pin and revert only the generated changes you reviewed.
+
+### Supported scope and limits
+
+The CLI requires Python 3.10 or newer. The repository test matrix covers 3.10 through 3.12. The composite Action supports Linux and macOS runners. See the [detection rules](heuristics.md) for supported project layouts and the [CLI reference](cli-reference.md) for commands. Scanning and generation work offline. Resolving remote refs with `hx pin` requires network access.
+
+The built-in validator checks YAML structure and required fields. A target cluster or CI provider can impose additional rules. Generated jobs run the project's own checks, so existing formatting failures, missing credentials and package registry outages can still fail a run.

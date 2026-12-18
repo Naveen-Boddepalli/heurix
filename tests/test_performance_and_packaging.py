@@ -200,7 +200,7 @@ def test_packaging_wheel_homebrew_docker_and_workflows(tmp_path: Path) -> None:
     pyproject_data = tomllib.loads((REPO_ROOT / "pyproject.toml").read_text(encoding="utf-8"))
     project = pyproject_data["project"]
     assert project["name"] == "heurix"
-    assert project["version"] == "0.8.0"
+    assert project["version"] == "1.0.0"
     assert project["requires-python"] == ">=3.10"
     assert project["scripts"] == {"hx": "heurix.cli:app", "heurix": "heurix.cli:app"}
     assert "jinja2>=3.1.6" in project["dependencies"]
@@ -352,7 +352,10 @@ def test_packaging_wheel_homebrew_docker_and_workflows(tmp_path: Path) -> None:
     assert "COPY src ./src" in dockerfile_text
     assert "pip wheel --no-deps --no-build-isolation --no-cache-dir -w /app/dist ." in dockerfile_text
     assert "useradd -u 10001" in dockerfile_text
-    assert "USER heurix" in dockerfile_text
+    builder, user, runtime = dockerfile_text.partition("USER heurix")
+    assert user and "RUN hx --version" in runtime
+    _, install, cleanup = builder.partition("RUN pip install --no-cache-dir /tmp/*.whl")
+    assert install and "|| true" not in cleanup
     assert 'ENTRYPOINT ["hx"]' in dockerfile_text
 
     makefile_text = (REPO_ROOT / "Makefile").read_text(encoding="utf-8")

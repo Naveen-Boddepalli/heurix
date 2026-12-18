@@ -2,4 +2,4 @@
 Heurix: Deterministic Codebase Scanner & Automated YAML Synthesizer.
 """
 
-__version__ = "0.8.0"
+__version__ = "1.0.0"

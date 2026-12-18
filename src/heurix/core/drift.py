@@ -927,12 +927,10 @@ class DriftDetector:
                 norm_ver = _normalize_version(runtime_version)
                 expected_versions = [norm_ver] if (norm_ver and norm_ver != "latest") else []
 
+            # Bun jobs do not synthesize a Node step or Node matrix. A Node engine
+            # constraint still applies if the workflow explicitly sets up Node.
             skip_bun = (
-                lang_key == "node"
-                and pm == "bun"
-                and version_source in ("", "default")
-                and "oven-sh/setup-bun" in ast_info.setup_actions
-                and not found_versions
+                lang_key == "node" and pm == "bun" and "bun" in found_pms and not check_unpinned and not found_versions
             )
 
             pkg_suffix = f" for '{wd}'" if wd != "." else ""

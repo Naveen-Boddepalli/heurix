@@ -2,6 +2,18 @@
 
 All notable changes to Heurix (`hx`) are documented here.
 
+## 1.0.0 — 2026-12-17
+
+### Upgrading from 0.8.0
+
+Keep your existing `.heurix.toml`. Run `hx generate --dry-run --diff` and review any changes before running `hx generate`. Then run `hx check`. The [1.x compatibility policy](docs/getting-started.md#upgrading-to-10) covers CLI scripts, reports and the GitHub Action.
+
+### Fixed
+
+- Bun projects with `.nvmrc` or `engines.node` no longer report missing Node versions immediately after generation or repair. Explicit Node setup steps still receive version checks.
+- Scans now classify Vercel, Firebase and Netlify credentials as deployment secrets even without an environment template. Review any test configuration that used those names and use separate test credentials.
+- Docker builds now fail if the wheel installation fails and verify that the runtime user can invoke `hx`.
+
 ## 0.8.0 — 2026-12-16
 
 ### Upgrading from 0.7.0

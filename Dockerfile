@@ -42,12 +42,13 @@ RUN apt-get update && \
 COPY --from=builder /app/dist/*.whl /tmp/
 RUN pip install --no-cache-dir /tmp/*.whl && \
     rm -rf /tmp/*.whl && \
-    find /usr/local/lib/python3.12 -type d -name "__pycache__" -exec rm -rf {} + 2>/dev/null || true && \
+    find /usr/local/lib/python3.12 -type d -name "__pycache__" -prune -exec rm -rf {} + && \
     find /usr/local/lib/python3.12 -type f -name "*.pyc" -delete
 
 # Setup workspace mount target
 USER heurix
 WORKDIR /workspace
+RUN hx --version
 
 # Default entrypoint is hx CLI
 ENTRYPOINT ["hx"]

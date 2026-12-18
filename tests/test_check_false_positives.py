@@ -483,3 +483,32 @@ def test_security_audit_still_runs_with_nothing_detected(tmp_path: Path):
     )
     res = runner.invoke(app, ["check", "--path", str(root), "--security"])
     assert res.exit_code == 1, res.stdout
+
+
+@pytest.mark.parametrize("source", ["engines", ".nvmrc", "both"])
+def test_bun_only_workflow_with_node_metadata(tmp_path: Path, source: str):
+    package: dict[str, Any] = {"name": "web", "packageManager": "bun@1.2.0", "scripts": {"test": "bun test"}}
+    if source != ".nvmrc":
+        package["engines"] = {"node": ">=20"}
+    if source != "engines":
+        _write(tmp_path, {".nvmrc": "22\n"})
+    _write(tmp_path, {"package.json": json.dumps(package), "bun.lock": "{}"})
+    _generate(tmp_path)
+    path = tmp_path / ".github/workflows/ci.yml"
+    original = path.read_text()
+    assert "oven-sh/setup-bun" in original and "actions/setup-node" not in original
+    assert _check(tmp_path)[:2] == (0, [])
+
+    path.unlink()
+    assert _check(tmp_path)[0] == 1
+    result = runner.invoke(app, ["fix", "--path", str(tmp_path)])
+    assert result.exit_code == 0, result.stdout
+    assert path.read_text() == original
+    assert _check(tmp_path)[:2] == (0, [])
+
+    # A hand-written Node step still needs a compatible pin, even if the job also uses Bun.
+    for options in ("", '        with:\n          node-version: "16"\n'):
+        node = "      - uses: actions/setup-node@v7\n" + options
+        path.write_text(original.replace("    steps:\n", "    steps:\n" + node, 1))
+        code, findings, _ = _check(tmp_path)
+        assert code == 1 and any("version mismatch" in issue for issue in _issues(findings))

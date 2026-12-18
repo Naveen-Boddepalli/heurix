@@ -1659,3 +1659,29 @@ def test_cloud_detector_ignores_non_string_project_names(tmp_path: Path, config_
     context = _analyze_cloud(tmp_path)
 
     assert context.deployment_targets[0].project_id == "fallback-name"
+
+
+def test_cloud_targets_classify_deploy_only_secrets(tmp_path: Path):
+    from heurix.detectors.cloud_detector import CloudDetector
+
+    for filename in ("vercel.json", "firebase.json", "netlify.toml"):
+        (tmp_path / filename).write_text("" if filename.endswith(".toml") else "{}")
+    context = ProjectContext(
+        repo_name="site",
+        repo_root=str(tmp_path),
+        test_secrets=["TEST_TOKEN", "VERCEL_TOKEN"],
+        env_vars={"NETLIFY_SITE_ID": "example", "MODE": "test"},
+    )
+    CloudDetector().analyze(RepoIndexer(tmp_path), context)
+    expected = {
+        "VERCEL_TOKEN",
+        "VERCEL_ORG_ID",
+        "VERCEL_PROJECT_ID",
+        "FIREBASE_SERVICE_ACCOUNT",
+        "NETLIFY_AUTH_TOKEN",
+        "NETLIFY_SITE_ID",
+    }
+    assert set(context.deployment_secrets) == expected
+    assert context.test_secrets == ["TEST_TOKEN"]
+    assert context.env_vars == {"MODE": "test"}
+    assert sorted(context.required_secrets) == sorted(expected | {"TEST_TOKEN"})

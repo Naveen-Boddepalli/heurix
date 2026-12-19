@@ -3,8 +3,8 @@ class Heurix < Formula
 
   desc "Deterministic Codebase Scanner & Automated YAML Synthesizer"
   homepage "https://github.com/Naveen-Boddepalli/heurix"
-  url "https://files.pythonhosted.org/packages/source/h/heurix/heurix-0.8.0.tar.gz"
-  sha256 "4b766de5f3cc227596d083274226fd3225c7661711c2250e8d887610bbafc753"
+  url "https://files.pythonhosted.org/packages/source/h/heurix/heurix-1.0.0.tar.gz"
+  sha256 "04b3590c52f0c5ac2e527e5a24439fb321b0bb2db374205cbca52e7863c3c13b"
   license "MIT"
   head "https://github.com/Naveen-Boddepalli/heurix.git", branch: "main"
 
@@ -19,8 +19,8 @@ class Heurix < Formula
   end
 
   resource "markdown-it-py" do
-    url "https://files.pythonhosted.org/packages/16/fc/cee2c45553c9a9bf77d8b0c391560c556d7ed756b1f0bb35eb5d48db09ea/markdown_it_py-4.3.0.tar.gz"
-    sha256 "91a58fa5b72c71a40cf7177250fd767480d7a2bb3ac426ccfb76fb90305fdaaa"
+    url "https://files.pythonhosted.org/packages/d6/42/7307c420a8571c10f5a10ecc9f5cccbb433093f4ba69e03f32efb09e05e6/markdown_it_py-4.4.0.tar.gz"
+    sha256 "fd3818d620986c906b06e15cd8d2013a55fe58c948ce1fe6f2ebf926145a0503"
   end
 
   resource "markupsafe" do

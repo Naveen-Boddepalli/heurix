@@ -32,7 +32,9 @@ jobs:
       - uses: Naveen-Boddepalli/heurix@acba63012215c9a88156bd12bfd6dbb70520f64e  # v1.0.0
 ```
 
-The examples pin v1.0.0 by its commit SHA, as `hx check --security` recommends for any third-party action; Dependabot keeps the SHA and its `# v1.0.0` comment up to date. You can also use the tag `@v1.0.0`, or `@v0` to follow every 0.x release. To show findings in the **Security → Code scanning** tab, write a SARIF report and upload it before failing the job:
+The examples pin v1.0.0 by its commit SHA, as `hx check --security` recommends for third-party actions. Dependabot keeps the SHA and its `# v1.0.0` comment up to date. You can also use `@v1.0.0` for this release or `@v1` to follow every 1.x release.
+
+To show findings in the **Security → Code scanning** tab, write a SARIF report and upload it before failing the job:
 
 ```yaml
     permissions:

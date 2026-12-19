@@ -29,10 +29,10 @@ jobs:
       - uses: actions/checkout@v7
         with:
           persist-credentials: false
-      - uses: Naveen-Boddepalli/heurix@ba24043d2d0f9f6dc3a2e014ff8eb85075438a7d  # v0.8.0
+      - uses: Naveen-Boddepalli/heurix@acba63012215c9a88156bd12bfd6dbb70520f64e  # v1.0.0
 ```
 
-The examples pin v0.8.0 by its commit SHA, as `hx check --security` recommends for any third-party action; Dependabot keeps the SHA and its `# v0.8.0` comment up to date. You can also use the tag `@v0.8.0`, or `@v0` to follow every 0.x release. To show findings in the **Security → Code scanning** tab, write a SARIF report and upload it before failing the job:
+The examples pin v1.0.0 by its commit SHA, as `hx check --security` recommends for any third-party action; Dependabot keeps the SHA and its `# v1.0.0` comment up to date. You can also use the tag `@v1.0.0`, or `@v0` to follow every 0.x release. To show findings in the **Security → Code scanning** tab, write a SARIF report and upload it before failing the job:
 
 ```yaml
     permissions:
@@ -43,7 +43,7 @@ The examples pin v0.8.0 by its commit SHA, as `hx check --security` recommends f
         with:
           persist-credentials: false
       - id: heurix
-        uses: Naveen-Boddepalli/heurix@ba24043d2d0f9f6dc3a2e014ff8eb85075438a7d  # v0.8.0
+        uses: Naveen-Boddepalli/heurix@acba63012215c9a88156bd12bfd6dbb70520f64e  # v1.0.0
         with:
           format: sarif
           output-file: heurix.sarif
@@ -60,7 +60,7 @@ The examples pin v0.8.0 by its commit SHA, as `hx check --security` recommends f
 The action can also work like a bot, on your own Actions minutes (free for public repositories). `comment: true` posts the report on pull requests and keeps that one comment up to date. `fix-pr: true`, run on pushes to your default branch or on a schedule, opens a pull request with the changes `hx fix` writes when the workflows drift, updates it while the drift changes, and closes it once the drift is gone:
 
 ```yaml
-      - uses: Naveen-Boddepalli/heurix@v0  # pin a release's commit SHA, as above
+      - uses: Naveen-Boddepalli/heurix@v1  # pin a release's commit SHA, as above
         with:
           fix-pr: true
           fail-on-findings: false
@@ -214,7 +214,7 @@ hx fix
 
 In GitHub Actions you can also use Heurix as an action; see [docs/drift-detection.md](docs/drift-detection.md#github-action) for its inputs:
 ```yaml
-- uses: Naveen-Boddepalli/heurix@ba24043d2d0f9f6dc3a2e014ff8eb85075438a7d  # v0.8.0
+- uses: Naveen-Boddepalli/heurix@acba63012215c9a88156bd12bfd6dbb70520f64e  # v1.0.0
   with:
     security: true
 ```

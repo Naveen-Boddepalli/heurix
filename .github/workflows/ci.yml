@@ -133,7 +133,7 @@ jobs:
   # regression in the published version or a drift/security finding fails CI. The `action` job
   # above covers the unreleased action.yml in this checkout.
   heurix:
-    name: Heurix check (Marketplace v0.8.0)
+    name: Heurix check (Marketplace v1.0.0)
     needs: changes
     if: needs.changes.outputs.code == 'true'
     runs-on: ubuntu-latest
@@ -148,7 +148,7 @@ jobs:
         with:
           python-version: '3.12'
       - name: Heurix check
-        uses: Naveen-Boddepalli/heurix@ba24043d2d0f9f6dc3a2e014ff8eb85075438a7d  # v0.8.0
+        uses: Naveen-Boddepalli/heurix@acba63012215c9a88156bd12bfd6dbb70520f64e  # v1.0.0
         with:
           security: 'true'
   # The only check the main branch ruleset requires. It passes when every job above passed or was

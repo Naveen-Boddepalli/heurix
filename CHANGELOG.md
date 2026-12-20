@@ -2,6 +2,12 @@
 
 All notable changes to Heurix (`hx`) are documented here.
 
+## Unreleased
+
+### Fixed
+
+- Heurix detects standalone JavaScript suites that import `node:test` without a `package.json`. It runs `node --test` without installing or caching dependencies and preserves existing workflows that already cover the suite on pushes and pull requests (#79).
+
 ## 1.0.0 — 2026-12-19
 
 ### Upgrading from 0.8.0

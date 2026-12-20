@@ -136,6 +136,7 @@ class ProjectContext(Model):
     # Renovate's config file when the repository uses Renovate for dependency updates; Heurix then
     # leaves out dependabot.yml.
     renovate_config: str | None = None
+    existing_node_ci: str | None = None
     # Manifests of ecosystems Heurix doesn't support yet, as "deno.json (Deno)".
     unsupported_markers: list[str] = Field(default_factory=list)
     # Why Kubernetes manifests aren't generated without an explicit [kubernetes] policy: the

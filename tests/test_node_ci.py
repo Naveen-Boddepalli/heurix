@@ -1,0 +1,85 @@
+"""Existing user workflows that already gate a standalone Node suite."""
+
+from __future__ import annotations
+
+from pathlib import Path
+
+import pytest
+
+from cli_runner import CliRunner
+from heurix.cli import app
+from heurix.detectors import analyze_repository
+from heurix.synthesizers import synthesize_all
+
+WORKFLOW = """# Preserve both checks
+on: [push, pull_request]
+jobs:
+  verify:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - run: node --check src/main.js && node --test
+"""
+
+
+@pytest.fixture
+def workflow(tmp_path: Path) -> Path:
+    (tmp_path / "main.test.js").write_text("require('node:test')('ok', () => {});", encoding="utf-8")
+    path = tmp_path / ".github/workflows/verify.yaml"
+    path.parent.mkdir(parents=True)
+    path.write_text(WORKFLOW, encoding="utf-8")
+    return path
+
+
+def test_preserve_existing_checks(tmp_path: Path, workflow: Path) -> None:
+    runner = CliRunner()
+    args = ["--path", str(tmp_path)]
+    for _ in range(2):
+        result = runner.invoke(app, ["generate", "--yes", "--strict", *args])
+        assert result.exit_code == 0 and "verify.yaml" in result.output, result.output
+        assert list(workflow.parent.iterdir()) == [workflow]
+        assert workflow.read_bytes() == WORKFLOW.encode()
+        check = runner.invoke(app, ["check", *args])
+        assert check.exit_code == 0 and "Zero Drift" in check.output, check.output
+
+    workflow.write_text(WORKFLOW.replace(" && node --test", ""), encoding="utf-8")
+    check = runner.invoke(app, ["check", *args])
+    assert check.exit_code == 1 and "ci.yml" in check.output
+    assert runner.invoke(app, ["generate", "--yes", "--strict", *args]).exit_code == 0
+    assert "node --test" in workflow.with_name("ci.yml").read_text(encoding="utf-8")
+
+
+@pytest.mark.parametrize(
+    ("old", "new"),
+    [
+        ("[push, pull_request]", "[workflow_dispatch]"),
+        ("[push, pull_request]", "[pull_request]"),
+        ("[push, pull_request]", "{push: {paths: ['docs/**']}, pull_request: {}}"),
+        ("runs-on:", "if: false\n    runs-on:"),
+        ("runs-on:", "continue-on-error: true\n    runs-on:"),
+        ("- run:", "- if: false\n        run:"),
+        ("- run:", "- continue-on-error: true\n        run:"),
+        ("- run:", "- working-directory: other\n        run:"),
+        ("- run:", "- shell: python\n        run:"),
+        ("actions/checkout", "actions/setup-node"),
+        ("node --test", "echo node --test"),
+        ("node --test", "node --test || true"),
+        ("node --test", "node --test other.js"),
+        ("node --test", "node --test-reporter tap"),
+        ("node --test", "echo ok # node --test"),
+        ("node --test", "node --check other.js"),
+    ],
+)
+def test_insufficient_coverage(tmp_path: Path, workflow: Path, old: str, new: str) -> None:
+    workflow.write_text(WORKFLOW.replace(old, new), encoding="utf-8")
+    assert ".github/workflows/ci.yml" in synthesize_all(analyze_repository(tmp_path))
+
+
+def test_mapping_events_and_separate_steps(tmp_path: Path, workflow: Path) -> None:
+    content = WORKFLOW.replace("[push, pull_request]", "\n  push:\n  pull_request:").replace(" && ", "\n      - run: ")
+    workflow.write_text(content, encoding="utf-8")
+    assert ".github/workflows/ci.yml" not in synthesize_all(analyze_repository(tmp_path))
+    (tmp_path / ".heurix.toml").write_text('[ci]\nworkflow = "custom.yml"\n', encoding="utf-8")
+    assert ".github/workflows/custom.yml" in synthesize_all(analyze_repository(tmp_path))

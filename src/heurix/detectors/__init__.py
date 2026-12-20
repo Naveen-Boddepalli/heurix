@@ -38,6 +38,7 @@ from heurix.detectors.docker_detector import DockerDetector
 from heurix.detectors.env_detector import EnvDetector
 from heurix.detectors.fullstack import detect_fullstack
 from heurix.detectors.go_detector import GoDetector
+from heurix.detectors.node_ci import existing_node_ci
 from heurix.detectors.node_detector import NodeDetector
 from heurix.detectors.python_detector import PythonDetector
 from heurix.detectors.rust_detector import RustDetector
@@ -320,5 +321,6 @@ def analyze_repository(root_dir: str | Path) -> ProjectContext:
     # (e.g. "db") or a canonical name (e.g. "postgres") before duplicates merge.
     reconcile_services(context, indexer)
     detect_fullstack(indexer, context)
+    context.existing_node_ci = existing_node_ci(indexer, context)
 
     return context

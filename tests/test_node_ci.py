@@ -5,6 +5,7 @@ from __future__ import annotations
 from pathlib import Path
 
 import pytest
+from ruamel.yaml import YAML
 
 from cli_runner import CliRunner
 from heurix.cli import app
@@ -116,3 +117,46 @@ def test_generated_suite_drift(tmp_path: Path, replacement: str) -> None:
         assert runner.invoke(app, generate).exit_code == 0
         assert "run: node --test" in workflow.read_text(encoding="utf-8")
         assert runner.invoke(app, ["check", *args]).exit_code == 0
+
+
+@pytest.mark.parametrize(
+    ("workflow_run", "job_run", "step_options", "covered"),
+    [
+        ({"shell": "bash"}, {}, {}, True),
+        ({}, {"working-directory": "./"}, {}, True),
+        ({"working-directory": "docs"}, {"working-directory": "."}, {}, True),
+        ({"shell": "python"}, {"working-directory": "./"}, {"shell": "sh"}, True),
+        ({"working-directory": "docs"}, {"shell": "bash"}, {}, False),
+        ({"shell": "bash"}, {"shell": "python"}, {}, False),
+        ({}, {"working-directory": "docs"}, {"working-directory": "."}, True),
+        ({"working-directory": "."}, {}, {"working-directory": "docs"}, False),
+    ],
+)
+def test_node_ci_run_defaults(
+    tmp_path: Path, workflow: Path, workflow_run: dict, job_run: dict, step_options: dict, covered: bool
+) -> None:
+    yaml = YAML()
+    doc = yaml.load(workflow)
+    job = doc["jobs"]["verify"]
+    if workflow_run:
+        doc["defaults"] = {"run": workflow_run}
+    if job_run:
+        job["defaults"] = {"run": job_run}
+    job["steps"][-1].update(step_options)
+    yaml.dump(doc, workflow)
+    outputs = synthesize_all(analyze_repository(tmp_path))
+    assert (".github/workflows/ci.yml" not in outputs) == covered
+
+
+def test_check_respects_default_shell_and_directory(tmp_path: Path) -> None:
+    (tmp_path / "test.js").write_text("require('node:test')('ok', () => {});", encoding="utf-8")
+    runner = CliRunner()
+    args = ["--path", str(tmp_path)]
+    assert runner.invoke(app, ["generate", "--yes", *args]).exit_code == 0
+    workflow = tmp_path / ".github/workflows/ci.yml"
+    original = workflow.read_text(encoding="utf-8")
+    for directory, expected in [(".", 0), ("docs", 1)]:
+        defaults = f"defaults:\n  run:\n    shell: bash\n    working-directory: {directory}\n"
+        workflow.write_text(original + "\n" + defaults, encoding="utf-8")
+        check = runner.invoke(app, ["check", *args])
+        assert check.exit_code == expected, check.output

@@ -18,11 +18,22 @@ from heurix.core.paths import existing_variant
 _NODE_GATE = re.compile(r"(?:node[ \t]+--check[ \t]+[\w./-]+[ \t]*(?:&&|\n)\s*)*node[ \t]+--test")
 
 
-def _runs_suite(job: Any) -> bool:
+def _run_defaults(scope: dict[str, Any]) -> dict[str, Any] | None:
+    defaults = scope.get("defaults", {})
+    run = defaults.get("run", {}) if isinstance(defaults, dict) else None
+    return run if isinstance(run, dict) else None
+
+
+def _runs_suite(job: Any, workflow_defaults: dict[str, Any]) -> bool:
     if not isinstance(job, dict) or not job.get("runs-on") or not isinstance(job.get("steps"), list):
         return False
-    if "if" in job or "needs" in job or job.get("continue-on-error") or job.get("defaults"):
+    if "if" in job or "needs" in job or job.get("continue-on-error"):
         return False
+    job_defaults = _run_defaults(job)
+    if job_defaults is None:
+        return False
+    # GitHub overrides each key independently at workflow, job and step scope.
+    defaults = workflow_defaults | job_defaults
 
     checked_out = False
     for step in job["steps"]:
@@ -42,8 +53,8 @@ def _runs_suite(job: Any) -> bool:
             and isinstance(run, str)
             and "if" not in step
             and not step.get("continue-on-error")
-            and step.get("working-directory", ".") in (".", "./")
-            and step.get("shell", "bash") in ("bash", "sh")
+            and step.get("working-directory", defaults.get("working-directory", ".")) in (".", "./")
+            and step.get("shell", defaults.get("shell", "bash")) in ("bash", "sh")
             and _NODE_GATE.fullmatch(run.strip())
         ):
             return True
@@ -52,9 +63,10 @@ def _runs_suite(job: Any) -> bool:
 
 def has_node_test_job(doc: Any) -> bool:
     """Check the job independently of branch filters on generated workflows."""
-    if not isinstance(doc, dict) or doc.get("defaults") or not isinstance(doc.get("jobs"), dict):
+    if not isinstance(doc, dict) or not isinstance(doc.get("jobs"), dict):
         return False
-    return any(_runs_suite(job) for job in doc["jobs"].values())
+    defaults = _run_defaults(doc)
+    return defaults is not None and any(_runs_suite(job, defaults) for job in doc["jobs"].values())
 
 
 def _covers_both_events(doc: Any) -> bool:

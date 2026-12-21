@@ -19,6 +19,7 @@ else:
 from heurix.core.context import MonorepoPackage, ProjectContext
 from heurix.core.indexer import RepoIndexer
 from heurix.core.monorepo import VENDORED_DIRS, discover_monorepo_topology
+from heurix.core.node_ci import existing_node_ci
 from heurix.core.policy import (
     _LANG_KEY_ALIASES,
     apply_policy_to_context,
@@ -38,7 +39,6 @@ from heurix.detectors.docker_detector import DockerDetector
 from heurix.detectors.env_detector import EnvDetector
 from heurix.detectors.fullstack import detect_fullstack
 from heurix.detectors.go_detector import GoDetector
-from heurix.detectors.node_ci import existing_node_ci
 from heurix.detectors.node_detector import NodeDetector
 from heurix.detectors.python_detector import PythonDetector
 from heurix.detectors.rust_detector import RustDetector

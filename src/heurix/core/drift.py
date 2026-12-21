@@ -20,6 +20,7 @@ from ruamel.yaml import YAML
 from heurix.core.context import ProjectContext
 from heurix.core.lockfile import LOCK_COMMAND, LOCKFILE_PATH, LockfileError, load_lockfile, workflow_action_refs
 from heurix.core.merger import CONFLICT_JOB_PREFIX
+from heurix.core.node_ci import has_node_test_job
 from heurix.core.policy import HeurixPolicy, StepPolicy, normalize_service_name
 from heurix.core.versions import satisfies_range, versions_match
 
@@ -1104,6 +1105,17 @@ class DriftDetector:
                 continue
 
             ast_info = inspect_workflow_ast(existing_doc)
+
+            node = context.get_language("node")
+            if node and node.test_cmd == "node --test" and not has_node_test_job(existing_doc):
+                findings.append(
+                    DriftFinding(
+                        file_path=rel_path,
+                        issue="No required job runs the full standalone Node suite with node --test.",
+                        severity="WARNING",
+                        recommendation="Restore the node --test step after checkout and ensure failures fail the job.",
+                    )
+                )
 
             # 0. Services sharing a host port cannot all start, so the job fails before any step runs
             for job_id, host_port, names in find_service_port_collisions(existing_doc):

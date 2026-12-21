@@ -83,3 +83,36 @@ def test_mapping_events_and_separate_steps(tmp_path: Path, workflow: Path) -> No
     assert ".github/workflows/ci.yml" not in synthesize_all(analyze_repository(tmp_path))
     (tmp_path / ".heurix.toml").write_text('[ci]\nworkflow = "custom.yml"\n', encoding="utf-8")
     assert ".github/workflows/custom.yml" in synthesize_all(analyze_repository(tmp_path))
+
+
+@pytest.mark.parametrize(
+    "replacement",
+    [
+        "",
+        "run: echo node --test",
+        "run: node --test || true",
+        "if: false\n        run: node --test",
+        "continue-on-error: true\n        run: node --test",
+        "working-directory: other\n        run: node --test",
+    ],
+)
+def test_generated_suite_drift(tmp_path: Path, replacement: str) -> None:
+    (tmp_path / "test.js").write_text("require('node:test')('ok', () => {});", encoding="utf-8")
+    runner = CliRunner()
+    args = ["--path", str(tmp_path)]
+    generate = ["generate", "--yes", "--strict", *args]
+    assert runner.invoke(app, generate).exit_code == 0
+    workflow = tmp_path / ".github/workflows/ci.yml"
+    original = workflow.read_text(encoding="utf-8")
+    if replacement:
+        changed = original.replace("run: node --test", replacement)
+    else:
+        changed = original.split("      - name: Run tests (node)")[0]
+    assert changed != original
+    workflow.write_text(changed, encoding="utf-8")
+    check = runner.invoke(app, ["check", *args])
+    assert check.exit_code == 1 and "node --test" in check.output, check.output
+    if not replacement:
+        assert runner.invoke(app, generate).exit_code == 0
+        assert "run: node --test" in workflow.read_text(encoding="utf-8")
+        assert runner.invoke(app, ["check", *args]).exit_code == 0

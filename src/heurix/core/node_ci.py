@@ -50,17 +50,20 @@ def _runs_suite(job: Any) -> bool:
     return False
 
 
-def _covers_both_events(doc: Any) -> bool:
+def has_node_test_job(doc: Any) -> bool:
+    """Check the job independently of branch filters on generated workflows."""
     if not isinstance(doc, dict) or doc.get("defaults") or not isinstance(doc.get("jobs"), dict):
+        return False
+    return any(_runs_suite(job) for job in doc["jobs"].values())
+
+
+def _covers_both_events(doc: Any) -> bool:
+    if not has_node_test_job(doc):
         return False
     events = doc.get("on")
     if isinstance(events, list):
         events = {event: None for event in events if isinstance(event, str)}
-    if not isinstance(events, dict) or any(
-        events.get(key, False) not in (None, {}) for key in ("push", "pull_request")
-    ):
-        return False
-    return any(_runs_suite(job) for job in doc["jobs"].values())
+    return isinstance(events, dict) and all(events.get(key, False) in (None, {}) for key in ("push", "pull_request"))
 
 
 def existing_node_ci(indexer: RepoIndexer, context: ProjectContext) -> str | None:

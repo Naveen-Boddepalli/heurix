@@ -495,6 +495,43 @@ def _detect_playwright_browsers(
     return [b for b in _PW_BROWSER_ORDER if b in browsers]
 
 
+# Match module loads before skipping other string literals (including quoted code examples).
+_NODE_TEST_IMPORT = re.compile(
+    r"""
+    (?P<load>
+        (?<![\w$.])
+        (?:
+            (?:require|import) \s* \( \s* (?:'node:test'|"node:test") \s* \)
+          | import\b \s*
+            (?:
+                (?:[\w$]+\s*,\s*)? (?:[\w$]+|\{[^}]*\}|\*\s+as\s+[\w$]+) \s* from\b \s*
+            )?
+            (?:'node:test'|"node:test")
+        )
+    )
+    | (?P<quote>['"`]) (?:\\.|(?! (?P=quote)) [^\\])* (?P=quote)
+    """,
+    re.VERBOSE | re.DOTALL,
+)
+
+
+def _standalone_node_test(indexer: RepoIndexer) -> str | None:
+    """Find explicit node:test use in a file that plain node --test discovers."""
+    for path in indexer.files:
+        if not path.endswith((".js", ".mjs", ".cjs")):
+            continue
+        parts = path.split("/")
+        if "node_modules" in parts or "fixtures" in parts or "__fixtures__" in parts:
+            continue
+        stem = parts[-1].rsplit(".", 1)[0]
+        if "test" not in parts[:-1] and not re.fullmatch(r"test|test-.+|.+[._-]test", stem):
+            continue
+        source = indexer.read_text(path) or ""
+        if "node:test" in source and any(m["load"] for m in _NODE_TEST_IMPORT.finditer(_strip_js_comments(source))):
+            return path
+    return None
+
+
 class NodeDetector(BaseDetector):
     @property
     def name(self) -> str:
@@ -503,7 +540,7 @@ class NodeDetector(BaseDetector):
     def detect(self, indexer: RepoIndexer) -> bool:
         if any(indexer.has_file(f) for f in _ROOT_INDICATORS):
             return True
-        return bool(discover_monorepo_topology(indexer).packages_by_lang.get("node"))
+        return bool(discover_monorepo_topology(indexer).packages_by_lang.get("node") or _standalone_node_test(indexer))
 
     def _analyze_node_dir(
         self,
@@ -514,6 +551,7 @@ class NodeDetector(BaseDetector):
         root_version: str = DEFAULT_NODE_VERSION,
         root_lockfile: str | None = None,
         *,
+        builtin_test: str | None = None,
         root_version_source: str = "default",
         root_install_cmd: str | None = None,
         exclude_dirs: Sequence[str] = (),
@@ -591,7 +629,10 @@ class NodeDetector(BaseDetector):
         # 3. Determine Package Manager, install command, and cache_dependency_path
         local_lock = _detect_node_lockfile(indexer, base_dir)
         cache_dependency_path: str | None = None
-        if local_lock is not None:
+        if builtin_test:
+            package_manager = "none"
+            install_cmd = ""
+        elif local_lock is not None:
             package_manager, install_cmd, cache_dependency_path = local_lock
             context.add_explain(f"Detected Package Manager: {package_manager} (via {cache_dependency_path})")
         elif base_dir != "." and root_lockfile is not None:
@@ -739,7 +780,11 @@ class NodeDetector(BaseDetector):
                 context.add_explain(f"Inferred Backing Service{scope_label}: MongoDB 6 (via mongoose/mongodb)")
 
         unit_test_runner = _detect_node_unit_runner(indexer, base_dir, deps, scripts)
-        if unit_test_runner:
+        if builtin_test:
+            test_cmd = "node --test"
+            unit_test_runner = "node:test"
+            context.add_explain(f"Detected node:test in {builtin_test}: running node --test without a package install")
+        elif unit_test_runner:
             context.add_explain(f"Detected Unit Test Runner{scope_label}: {unit_test_runner}")
 
         e2e_test_runner, e2e_cmd = _detect_node_e2e_runner(indexer, base_dir, deps, scripts, package_manager)
@@ -872,13 +917,15 @@ class NodeDetector(BaseDetector):
 
         has_root_indicators = any(indexer.has_file(f) for f in _ROOT_INDICATORS)
 
-        if has_root_indicators:
+        builtin_test = None if node_sub_dirs or indexer.has_file("package.json") else _standalone_node_test(indexer)
+        if has_root_indicators or builtin_test:
             is_ws_root = bool(has_ws_marker and len(node_sub_dirs) > 0)
             first_member = len(context.monorepo_packages)
             root_ctx = self._analyze_node_dir(
                 indexer,
                 context,
                 ".",
+                builtin_test=builtin_test,
                 exclude_dirs=node_sub_dirs,
                 add_language_ctx=True,
                 add_monorepo_pkg=False,

@@ -93,7 +93,7 @@ class MaintenanceSynthesizer(BaseSynthesizer):
         for lang in context.languages:
             lang_key = lang.language.lower()
             eco = ECOSYSTEM_MAP.get(lang_key)
-            if not eco:
+            if not eco or lang.package_manager == "none":
                 continue
             directory = _normalize_dir(lang.working_dir)
             if lang.is_workspace_root is True and context.monorepo_packages:

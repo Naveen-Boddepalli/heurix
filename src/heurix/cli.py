@@ -139,6 +139,8 @@ def _nothing_detected(context: ProjectContext) -> str | None:
 
 def _no_ci_reason(context: ProjectContext) -> str:
     """Why `generate` writes no CI workflow although it found something (a Dockerfile, say)."""
+    if context.existing_node_ci:
+        return f"Keeping {context.existing_node_ci} unchanged. It already runs node --test on push and pull_request."
     if context.unsupported_markers:
         found = ", ".join(context.unsupported_markers)
         return f"No CI workflow: found {found}, which Heurix doesn't support yet, and no language it can build or test."

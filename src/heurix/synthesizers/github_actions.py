@@ -1264,6 +1264,9 @@ class GitHubActionsSynthesizer(BaseSynthesizer):
     def synthesize(self, context: ProjectContext) -> dict[str, str]:
         policy = HeurixPolicy.from_raw(context.policy_config)
 
+        if context.existing_node_ci:
+            return {}
+
         default_branch = policy.ci.default_branch
         trigger_branches: list[str] = []
         # An explicit default_branch is the only branch; without one, cover both common names.

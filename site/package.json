@@ -2,7 +2,7 @@
   "name": "heurix-site",
   "private": true,
   "type": "module",
-  "version": "1.0.0",
+  "version": "1.1.0",
   "scripts": {
     "sync": "node scripts/sync-llms.mjs",
     "dev": "node scripts/sync-llms.mjs && vite",

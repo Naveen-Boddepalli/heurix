@@ -39,7 +39,7 @@ class WorkflowLock:
         return _norm_path(workflow_path) in self.workflows
 
     def locked_refs(self, workflow_path: str) -> dict[str, str]:
-        """Map each action (lowercased `owner/repo[/path]`) locked for this workflow to its ref.
+        """Map each action (lowercased `owner/repo`) locked for this workflow to its ref.
 
         When an action is locked at several refs, the highest version tag wins.
         """
@@ -75,9 +75,14 @@ def _norm_path(path: str) -> str:
 
 
 def _dependency_key(uses: str) -> str:
-    """Lockfile keys are `owner/repo@ref`; owner and repo are case-insensitive on GitHub."""
+    """Lockfile keys are `owner/repo@ref`, without the subfolder of `owner/repo/path@ref`."""
     action, _, ref = uses.partition("@")
-    return f"{action.lower()}@{ref}"
+    return f"{locked_action_name(action)}@{ref}"
+
+
+def locked_action_name(action: str) -> str:
+    """`owner/repo` of an action, lowercased: GitHub ignores case in both."""
+    return "/".join(action.lower().split("/")[:2])
 
 
 def is_remote_action(uses: Any) -> bool:

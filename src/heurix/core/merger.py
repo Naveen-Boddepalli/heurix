@@ -18,6 +18,8 @@ from ruamel.yaml.error import CommentMark
 from ruamel.yaml.scalarstring import FoldedScalarString, LiteralScalarString
 from ruamel.yaml.tokens import CommentToken
 
+from heurix.core.lockfile import locked_action_name
+
 IDENTIFIER_KEYS = ("name", "package-ecosystem", "containerPort", "port", "id")
 PROBE_HANDLER_KEYS = frozenset({"httpGet", "tcpSocket", "exec", "grpc"})
 PRESERVE_MARKERS = ("@heurix:preserve", "@autoyaml:preserve")
@@ -1331,11 +1333,14 @@ class SmartMerger:
                 continue
             for step in steps:
                 action = _normalize_step_uses(step)
-                if action is None or action in self.policy_pinned_actions or action not in locked:
+                if action is None or action in self.policy_pinned_actions:
+                    continue
+                locked_ref = locked.get(locked_action_name(action))
+                if locked_ref is None:
                     continue
                 current = str(step["uses"]).split("@", 1)
                 if len(current) == 2 and not _SHA40_REF_RE.match(current[1].strip()):
-                    step["uses"] = f"{current[0].strip()}@{locked[action]}"
+                    step["uses"] = f"{current[0].strip()}@{locked_ref}"
 
     @staticmethod
     def _insert_near(

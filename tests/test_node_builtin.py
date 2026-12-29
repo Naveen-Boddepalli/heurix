@@ -45,6 +45,9 @@ def test_builtin_node(tmp_path: Path, path: str, source: str) -> None:
         ("example.test.js", """const sample = "require('node:test')";"""),
         ("example.test.js", "require('node:test/reporters')"),
         ("fixtures/example.test.js", "require('node:test')"),
+        (".github/scripts/example.test.js", "require('node:test')"),
+        ("lib/.hidden/test/example.js", "require('node:test')"),
+        (".example.test.js", "require('node:test')"),
     ],
 )
 def test_no_builtin_node(tmp_path: Path, path: str, source: str) -> None:
@@ -52,6 +55,17 @@ def test_no_builtin_node(tmp_path: Path, path: str, source: str) -> None:
     file.parent.mkdir(parents=True, exist_ok=True)
     file.write_text(source, encoding="utf-8")
     assert analyze_repository(tmp_path).get_language("node") is None
+
+
+def test_hidden_test_does_not_mask_a_discoverable_one(tmp_path: Path) -> None:
+    for path in (".github/scripts/a.test.js", "test/b.test.js"):
+        file = tmp_path / path
+        file.parent.mkdir(parents=True, exist_ok=True)
+        file.write_text("require('node:test')", encoding="utf-8")
+    context = analyze_repository(tmp_path)
+    node = context.get_language("node")
+    assert node and node.test_cmd == "node --test"
+    assert any("node:test in test/b.test.js" in line for line in context.explain_log)
 
 
 def test_package_script_takes_precedence(tmp_path: Path) -> None:

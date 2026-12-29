@@ -523,6 +523,9 @@ def _standalone_node_test(indexer: RepoIndexer) -> str | None:
         parts = path.split("/")
         if "node_modules" in parts or "fixtures" in parts or "__fixtures__" in parts:
             continue
+        # node --test skips dotfiles and hidden folders such as .github/scripts.
+        if any(part.startswith(".") for part in parts):
+            continue
         stem = parts[-1].rsplit(".", 1)[0]
         if "test" not in parts[:-1] and not re.fullmatch(r"test|test-.+|.+[._-]test", stem):
             continue

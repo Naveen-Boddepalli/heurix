@@ -13,7 +13,7 @@ All notable changes to Heurix (`hx`) are documented here.
 - `hx` no longer crashes when its output uses a non-UTF-8 encoding, such as redirected output on Windows. Unsupported symbols print as `?`, and `hx scan` escapes them so its JSON keeps every name.
 - Workflow and job defaults such as `shell: bash` no longer cause duplicate CI or false drift reports for standalone Node tests.
 - `hx check` now reports drift when generated CI sets up Node but omits or disables the standalone `node --test` step.
-- Heurix detects standalone JavaScript suites that import `node:test` without a `package.json`. It runs `node --test` without installing or caching dependencies and preserves existing workflows that already cover the suite on pushes and pull requests (#79).
+- Heurix detects standalone JavaScript suites that import `node:test` without a `package.json`. It runs `node --test` without installing or caching dependencies, ignores hidden files and folders as Node does, and preserves existing workflows that already cover the suite on pushes and pull requests (#79).
 
 ## 1.0.0 — 2026-12-19
 

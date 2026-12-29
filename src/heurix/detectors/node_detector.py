@@ -238,6 +238,18 @@ def _package_manager_spec_file(
     return None
 
 
+def _pins_modern_yarn(indexer: RepoIndexer, spec_file: str | None) -> bool:
+    """True when `packageManager` in `spec_file` names Yarn 2 or later."""
+    if spec_file is None:
+        return False
+    try:
+        spec = json.loads(indexer.read_text(spec_file) or "{}").get("packageManager")
+    except (ValueError, AttributeError):
+        return False
+    match = re.match(r"yarn@(\d+)", spec.strip()) if isinstance(spec, str) else None
+    return bool(match and int(match.group(1)) >= 2)
+
+
 def _detect_node_lockfile(indexer: RepoIndexer, base_dir: str) -> tuple[str, str, str] | None:
     """Detect package manager, install command, and lockfile path inside `base_dir`."""
     pnpm_lock = _join(base_dir, "pnpm-lock.yaml")
@@ -671,6 +683,8 @@ class NodeDetector(BaseDetector):
                 f"Detected pinned packageManager{scope_label}: {package_manager} (via {package_manager_spec_file})"
             )
 
+        needs_corepack = package_manager == "yarn" and _pins_modern_yarn(indexer, package_manager_spec_file)
+
         # 4. Scripts: test, build, lint
         raw_scripts = pkg_data.get("scripts", {})
         scripts = raw_scripts if isinstance(raw_scripts, dict) else {}
@@ -847,6 +861,7 @@ class NodeDetector(BaseDetector):
             matrix_versions=list(matrix_versions),
             cache_dependency_path=cache_dependency_path,
             package_manager_spec_file=package_manager_spec_file,
+            needs_corepack=needs_corepack,
             is_workspace_root=is_workspace_root,
             extra_runtimes=extra_runtimes,
         )
@@ -876,6 +891,7 @@ class NodeDetector(BaseDetector):
                     framework=framework,
                     cache_dependency_path=cache_dependency_path,
                     package_manager_spec_file=package_manager_spec_file,
+                    needs_corepack=needs_corepack,
                     matrix_versions=list(matrix_versions),
                     extra_runtimes=dict(extra_runtimes),
                 )

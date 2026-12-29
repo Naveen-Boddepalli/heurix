@@ -21,6 +21,7 @@ All notable changes to Heurix (`hx`) are documented here.
 - Python packages described in `setup.cfg`, with a `pyproject.toml` that only names the build backend, are now installed in CI along with their test extra.
 - Placeholder `test` scripts that only print a message and exit with an error, as in some starter templates, are no longer run in CI.
 - Compose services that share a port, such as plain and TLS versions of one server, no longer produce a job that can't start. Heurix runs the first and warns about the other.
+- `hx check` no longer reports missing Node setup for a folder that also holds Rust or other code, when a workspace-wide job already covers its Node package.
 - `hx` no longer crashes when its output uses a non-UTF-8 encoding, such as redirected output on Windows. Unsupported symbols print as `?`, and `hx scan` escapes them so its JSON keeps every name.
 - Workflow and job defaults such as `shell: bash` no longer cause duplicate CI or false drift reports for standalone Node tests.
 - `hx check` now reports drift when generated CI sets up Node but omits or disables the standalone `node --test` step.

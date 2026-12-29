@@ -4,7 +4,9 @@ Heurix CLI (hx): Deterministic Codebase Scanner & YAML Synthesizer.
 
 from __future__ import annotations
 
+import json
 import shutil
+import sys
 from pathlib import Path
 
 from heurix import __version__
@@ -713,7 +715,14 @@ def scan(
     """
     repo_path = _resolve_repo_dir_or_exit(path)
     context = analyze_repository(repo_path)
-    console.print_json(context.model_dump_json(indent=2))
+    report = context.model_dump_json(indent=2)
+    try:
+        report.encode(sys.stdout.encoding or "utf-8")
+    except UnicodeEncodeError:
+        # Escape instead of replacing, so names survive in the JSON.
+        print(json.dumps(json.loads(report), indent=2))
+    else:
+        console.print_json(report)
 
 
 @app.command(

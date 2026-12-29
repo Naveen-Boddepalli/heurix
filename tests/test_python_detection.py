@@ -512,6 +512,44 @@ def test_setup_py_project_is_installed(tmp_path: Path):
     assert py.cache_dependency_path == "setup.py"
 
 
+SETUP_PY = {"setup.py": "from setuptools import setup\nsetup()\n", "tests/test_a.py": TEST_FILE}
+
+
+def test_requirements_file_with_pytest_is_installed_for_a_package(tmp_path: Path):
+    # celery/celery: setup.py, with the test tools and optional backends in requirements/*.txt.
+    files = {
+        "requirements/dev.txt": "pytest\nsphinx\n",
+        "requirements/test.txt": "-r base.txt\nfreezegun\n-r extras/mongodb.txt\n",
+        "requirements/base.txt": "pytest==9.1.1\nruff\n",
+        "requirements/extras/mongodb.txt": "pymongo\n",
+    }
+    root = _write(tmp_path, {**SETUP_PY, **files})
+    py = _py(root)
+    assert py.install_cmd == "pip install -e . -r requirements/test.txt"
+    assert py.lint_cmd == "ruff check ."
+    # Optional backends in a test file don't start databases in CI.
+    assert analyze_repository(root).services == []
+
+
+def test_requirements_file_without_pytest_is_not_guessed_at(tmp_path: Path):
+    py = _py(_write(tmp_path, {**SETUP_PY, "requirements-dev.txt": "sphinx\n"}))
+    assert py.install_cmd == "pip install -e . pytest"
+
+
+def test_pyproject_with_its_own_pytest_ignores_requirements_files(tmp_path: Path):
+    pyproject = '[project]\nname = "a"\nversion = "1"\n[project.optional-dependencies]\ntest = ["pytest"]\n'
+    files = {"pyproject.toml": pyproject, "tests/test_a.py": TEST_FILE, "requirements-test.txt": "pytest\n"}
+    assert _py(_write(tmp_path, files)).install_cmd == "pip install -e '.[test]'"
+
+
+def test_new_test_requirements_are_not_drift_in_an_existing_workflow(tmp_path: Path):
+    root = _write(tmp_path, SETUP_PY)
+    CliRunner().invoke(app, ["generate", "--path", str(root), "--yes"])
+    _write(root, {"requirements/test.txt": "pytest\n"})
+    result = CliRunner().invoke(app, ["check", "--path", str(root)])
+    assert result.exit_code == 0, result.output
+
+
 # --- Upgrading a workflow an earlier Heurix generated -------------------------------------------
 
 OLD_PY_WORKFLOW = """name: CI

@@ -312,6 +312,18 @@ def _requirements_closure(indexer: RepoIndexer, paths: Sequence[str]) -> list[st
     return seen
 
 
+def _test_requirements(indexer: RepoIndexer, base_dir: str) -> tuple[str, set[str]] | None:
+    """The requirements file that brings in pytest, test files before dev files, and the names it installs."""
+    for candidate in sorted(_DEV_REQUIREMENTS_FILES, key=lambda name: "test" not in name):
+        names: set[str] = set()
+        for path in _requirements_closure(indexer, [_join(base_dir, candidate)]):
+            specs, _ = _parse_requirements_file(indexer.read_text(path) or "")
+            names |= _installed_names(specs, "", {})
+        if _has_pytest(names):
+            return candidate, names
+    return None
+
+
 def _group_specs(groups: dict[str, Any], name: str, seen: set[str] | None = None) -> list[str]:
     """Requirement specs of a PEP 735 dependency group, following `include-group`."""
     seen = set() if seen is None else seen
@@ -752,6 +764,16 @@ class PythonDetector(BaseDetector):
             install_cmd = "pip install -e ."
             cache_dependency_path = setup_py
             context.add_explain(f"Detected Package Manager: pip (via {setup_py}, cmd: {install_cmd})")
+
+        # A package's own metadata often leaves out its test tools: Celery keeps them in requirements/test.txt.
+        if pip_install and install_cmd and not requirement_files and not _has_pytest(installed):
+            has_tests = bool(_python_test_files(indexer, base_dir, other_packages))
+            found = _test_requirements(indexer, base_dir) if has_tests else None
+            if found:
+                test_file, names = found
+                install_cmd += f" -r {test_file}"
+                installed |= names
+                context.add_explain(f"Installing the test requirements{scope_label} from {test_file}")
 
         # 3. Framework & Dependency Scanning
         framework: str | None = None

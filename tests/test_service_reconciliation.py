@@ -189,3 +189,32 @@ def test_service_kind(image: str, name: str, kind):
 )
 def test_resolve_compose_value(raw: str, resolved):
     assert resolve_compose_value(raw) == resolved
+
+
+VAULT_COMPOSE = """services:
+  vault:
+    image: hashicorp/vault:2.0.0
+    ports: ["8200:8200"]
+  vault-tls:
+    image: hashicorp/vault:2.0.0
+    ports: ["8200:8200"]
+  cache:
+    image: memcached:1
+    ports: ["11211:11211"]
+"""
+
+
+@pytest.mark.parametrize(
+    ("policy", "expected"),
+    [("", {"vault", "cache"}), ('[services]\nexclude = ["vault"]\n', {"vault-tls", "cache"})],
+)
+def test_compose_alternatives_on_one_port_do_not_clash(tmp_path: Path, policy: str, expected: set[str]):
+    # hashicorp/vault-action: plain and TLS Vault servers that are started one at a time.
+    _python_repo(tmp_path, '"pytest"')
+    _write(tmp_path, "docker-compose.yml", VAULT_COMPOSE)
+    if policy:
+        _write(tmp_path, ".heurix.toml", policy)
+    job = _generate(tmp_path)["jobs"]["test"]
+    assert set(job["services"]) == expected
+    check = runner.invoke(app, ["check", "--path", str(tmp_path)])
+    assert check.exit_code == 0, check.output

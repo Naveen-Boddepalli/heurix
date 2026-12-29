@@ -344,6 +344,8 @@ def _script_runtimes(
     return found
 
 
+# `npm init` and starter templates ship a test script that prints a message and fails.
+_PLACEHOLDER_TEST_RE = re.compile(r"""(?:echo\s+(?:"[^"]*"|'[^']*'|[^&;|"']*)\s*(?:&&|;)\s*)?exit\s+[1-9]\d*""")
 # package.json scripts that run the E2E suite, most specific first.
 _E2E_SCRIPT_KEYS = {
     "playwright": ("test:e2e", "e2e", "test:playwright", "playwright"),
@@ -697,7 +699,11 @@ class NodeDetector(BaseDetector):
         test_cmd: str | None = None
         if "test" in scripts and isinstance(scripts["test"], str):
             test_val = scripts["test"]
-            if "no test specified" not in test_val.lower():
+            if _PLACEHOLDER_TEST_RE.fullmatch(test_val.strip()):
+                context.add_explain(
+                    f"Skipping the test script{scope_label}: '{test_val}' always fails (via {pkg_json_path})"
+                )
+            elif "no test specified" not in test_val.lower():
                 # `bun test` is Bun's own test runner, not the package.json script.
                 test_cmd = "bun run test" if package_manager == "bun" else f"{package_manager} test"
                 context.add_explain(f"Detected Test Script{scope_label}: '{test_val}' (via {pkg_json_path})")

@@ -275,7 +275,7 @@ _UNITTEST_FILE_RE = re.compile(r"^test.*\.py$")
 # What unittest can collect from a file: TestCase subclasses (often of a project's own base class),
 # `load_tests`, or tests imported from another module. A standalone `test.py` script has none.
 _UNITTEST_CONTENT_RE = re.compile(
-    r"^[ \t]*(?:(?:import|from)\b.*(?:\bunittest\b|\bimport[ \t]*\*)|class[ \t]+\w+[ \t]*\([ \t]*[^)\s])|\bload_tests\b",
+    r"^[ \t]*(?:(?:import|from)\b.*(?:\bunittest\b|\bimport[ \t]*\*)|class[ \t]+\w+[ \t]*\(\s*[^)\s])|\bload_tests\b",
     re.MULTILINE,
 )
 _PYTEST_COLLECTION_RE = re.compile(r"python_files|--doctest-modules|--doctest-glob")

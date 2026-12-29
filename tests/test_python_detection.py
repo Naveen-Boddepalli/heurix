@@ -531,6 +531,44 @@ def test_requirements_file_with_pytest_is_installed_for_a_package(tmp_path: Path
     assert analyze_repository(root).services == []
 
 
+SETUP_CFG = """[metadata]
+name = channels
+
+[options]
+install_requires =
+    Django>=5.2
+
+[options.extras_require]
+daphne =
+    daphne>=4
+tests =
+    pytest
+    # comment
+    ruff
+"""
+BUILD_ONLY = '[build-system]\nrequires = ["setuptools"]\nbuild-backend = "setuptools.build_meta"\n'
+
+
+def test_setup_cfg_package_is_installed_with_its_test_extra(tmp_path: Path):
+    # django/channels: pyproject.toml only names the build backend; setup.cfg describes the package.
+    files = {"pyproject.toml": BUILD_ONLY, "setup.cfg": SETUP_CFG, "tests/test_a.py": TEST_FILE}
+    py = _py(_write(tmp_path, files))
+    assert py.install_cmd == "pip install -e '.[tests]'"
+    assert py.lint_cmd == "ruff check ."
+
+
+@pytest.mark.parametrize("setup_cfg", ["[flake8]\nmax-line-length = 100\n", "not an ini file"])
+def test_setup_cfg_without_a_package_is_not_installed(tmp_path: Path, setup_cfg: str):
+    files = {"pyproject.toml": BUILD_ONLY, "setup.cfg": setup_cfg, "tests/test_a.py": TEST_FILE}
+    assert _py(_write(tmp_path, files)).install_cmd == "python -m pip install --upgrade pip pytest"
+
+
+def test_setup_cfg_without_a_test_extra_installs_the_package_and_pytest(tmp_path: Path):
+    setup_cfg = SETUP_CFG.split("tests =")[0]
+    files = {"pyproject.toml": BUILD_ONLY, "setup.cfg": setup_cfg, "tests/test_a.py": TEST_FILE}
+    assert _py(_write(tmp_path, files)).install_cmd == "pip install -e . pytest"
+
+
 def test_requirements_file_without_pytest_is_not_guessed_at(tmp_path: Path):
     py = _py(_write(tmp_path, {**SETUP_PY, "requirements-dev.txt": "sphinx\n"}))
     assert py.install_cmd == "pip install -e . pytest"

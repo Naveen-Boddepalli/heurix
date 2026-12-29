@@ -8,7 +8,7 @@ import json
 import posixpath
 import re
 import sys
-from collections.abc import Sequence
+from collections.abc import Iterable, Sequence
 from dataclasses import dataclass, field
 from functools import lru_cache
 
@@ -394,6 +394,7 @@ NON_PACKAGE_DIRS = VENDORED_DIRS | frozenset(
         "example",
         "fixtures",
         "fixture",
+        "testdata",
         "tests",
         "test",
         "__tests__",
@@ -405,6 +406,15 @@ NON_PACKAGE_DIRS = VENDORED_DIRS | frozenset(
         "site",
     }
 )
+
+
+def in_non_package_dir(dir_parts: Iterable[str]) -> bool:
+    """True inside a hidden, vendored, docs, example or test folder. `_examples` counts as `examples`."""
+    return any(
+        part.startswith(".") or part.lower() in NON_PACKAGE_DIRS or part.lower().strip("_") in NON_PACKAGE_DIRS
+        for part in dir_parts
+    )
+
 
 PREFERRED_CONTAINER_GROUPS = frozenset(
     {
@@ -556,7 +566,7 @@ def discover_monorepo_topology(indexer: RepoIndexer) -> MonorepoTopology:
         lang = _MANIFEST_TO_LANG.get(filename)
         if lang is None or lang in explicit_langs:
             continue
-        if any(part.startswith(".") or part.lower() in NON_PACKAGE_DIRS for part in dir_parts):
+        if in_non_package_dir(dir_parts):
             continue
         pkg_dir = "/".join(dir_parts)
         candidates.setdefault((pkg_dir, lang), set()).add(filename)

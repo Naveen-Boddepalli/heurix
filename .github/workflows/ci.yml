@@ -109,6 +109,8 @@ jobs:
         run: mypy
       - name: Drift and workflow security check (hx check --security)
         run: hx check --security
+      - name: Check the default install size
+        run: python scripts/check_install_size.py
   action:
     name: GitHub Action (action.yml)
     needs: changes

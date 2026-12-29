@@ -228,8 +228,8 @@ def _is_standalone(indexer: RepoIndexer, pkg_dir: str, lang: str, manifests: set
     """
     False for a manifest that only means something to a larger project.
 
-    - CMake files without `project()` or `cmake_minimum_required()` are fragments that another build includes: every module
-      of opencv/opencv_contrib builds only inside OpenCV.
+    - CMake files without `project()` or `cmake_minimum_required()` are fragments that another
+      build includes: every module of opencv/opencv_contrib builds only inside OpenCV.
     - vcpkg.json lists dependencies, and without a CMakeLists.txt there is nothing to configure
       (curl/trurl keeps one beside a Visual Studio project).
     - A package.json with only `"type": "module"` tells Node how to load the files (moment/luxon).

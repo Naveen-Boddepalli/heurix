@@ -92,6 +92,7 @@ class _BuildUnit:
     e2e_test_runner: str | None = None
     e2e_cmd: str | None = None
     package_manager_spec_file: str | None = None
+    needs_corepack: bool = False
     playwright_browsers: tuple[str, ...] = ()
     # Directory holding this crate's target/ (repo root for Cargo workspace members)
     cargo_target_root: str | None = None
@@ -188,6 +189,7 @@ def _collect_build_units(context: ProjectContext) -> list[_BuildUnit]:
                 e2e_cmd=pkg.e2e_cmd,
                 playwright_browsers=tuple(pkg.playwright_browsers),
                 package_manager_spec_file=pkg.package_manager_spec_file,
+                needs_corepack=pkg.needs_corepack,
                 deps_build_cmd=pkg.deps_build_cmd,
                 extra_runtimes=tuple(pkg.extra_runtimes.items()),
             )
@@ -230,6 +232,7 @@ def _collect_build_units(context: ProjectContext) -> list[_BuildUnit]:
                 e2e_cmd=lang.e2e_cmd,
                 playwright_browsers=tuple(lang.playwright_browsers),
                 package_manager_spec_file=lang.package_manager_spec_file,
+                needs_corepack=lang.needs_corepack,
                 extra_runtimes=tuple(lang.extra_runtimes.items()),
             )
         )
@@ -723,6 +726,9 @@ def _build_runtime_setup_steps(
                     }
                 )
         elif unit.package_manager == "yarn":
+            if unit.needs_corepack:
+                # Before setup-node, whose Yarn cache lookup already runs the pinned version.
+                steps.append({"name": "Enable Corepack", "run": "corepack enable"})
             # setup-node fails the job when caching is on and no lockfile exists.
             node_with = {"cache": "yarn"} if cache_dep_path else {}
             if effective_version:

@@ -40,6 +40,9 @@ class LanguageContext(Model):
     # Browsers the Playwright tests launch ("chromium", "firefox", "webkit", "chrome", "msedge", ...);
     # empty when unknown, which installs every default browser.
     playwright_browsers: list[str] = Field(default_factory=list)
+    # Browsers the unit tests launch through Vitest's browser mode; None when they launch none, and
+    # empty when they do but nothing names a browser.
+    unit_test_browsers: list[str] | None = None
     working_dir: str = "."
     framework: str | None = None
     confidence: float = 1.0
@@ -94,6 +97,7 @@ class MonorepoPackage(Model):
     e2e_test_runner: str | None = None
     e2e_cmd: str | None = None
     playwright_browsers: list[str] = Field(default_factory=list)
+    unit_test_browsers: list[str] | None = None  # see LanguageContext
     framework: str | None = None
     cache_dependency_path: str | None = None
     package_manager_spec_file: str | None = None

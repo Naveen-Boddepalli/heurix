@@ -514,6 +514,46 @@ def _detect_playwright_browsers(
     return [b for b in _PW_BROWSER_ORDER if b in browsers]
 
 
+_VITEST_BROWSER_BLOCK_RE = re.compile(r"\bbrowser\s*:\s*\{")
+_VITEST_BROWSER_NAME_RE = re.compile(r"\b(?:browser|name)\s*:\s*['\"`](chromium|firefox|webkit)['\"`]")
+_VITEST_BROWSER_FLAG_RE = re.compile(r"--browser(?:\.enabled)?(?=[\s=]|$)(?!=false\b)(?:=(chromium|firefox|webkit)\b)?")
+
+
+def _braced_block(text: str, start: int) -> str:
+    """The `{...}` block that opens at `start`, or the rest of the text when it never closes."""
+    depth = 0
+    for i in range(start, len(text)):
+        if text[i] == "{":
+            depth += 1
+        elif text[i] == "}":
+            depth -= 1
+            if depth == 0:
+                return text[start : i + 1]
+    return text[start:]
+
+
+def _detect_vitest_browsers(indexer: RepoIndexer, base_dir: str, test_script: str) -> list[str] | None:
+    """
+    Browsers that Vitest's browser mode launches through Playwright, read from the Vitest config
+    and the test script. None when the tests launch none; empty when nothing names a browser.
+    """
+    flag = _VITEST_BROWSER_FLAG_RE.search(test_script)
+    browsers = {flag[1]} if flag and flag[1] else set()
+    uses_playwright = bool(flag) and "playwright" in test_script
+    for stem in ("vitest.config", "vite.config", "vitest.workspace"):
+        for ext in ("ts", "js", "mts", "mjs", "cts", "cjs"):
+            path = _join(base_dir, f"{stem}.{ext}")
+            if not indexer.has_file(path):
+                continue
+            text = _strip_js_comments(indexer.read_text(path) or "")
+            for match in _VITEST_BROWSER_BLOCK_RE.finditer(text):
+                block = _braced_block(text, match.end() - 1)
+                if "playwright" in block and (flag or re.search(r"\benabled\s*:\s*true\b", block)):
+                    uses_playwright = True
+                    browsers.update(_VITEST_BROWSER_NAME_RE.findall(block))
+    return [b for b in _PW_BROWSER_ORDER if b in browsers] if uses_playwright else None
+
+
 # Match module loads before skipping other string literals (including quoted code examples).
 _NODE_TEST_IMPORT = re.compile(
     r"""
@@ -840,6 +880,16 @@ class NodeDetector(BaseDetector):
         playwright_browsers = (
             _detect_playwright_browsers(indexer, base_dir, scripts, e2e_cmd) if e2e_test_runner == "playwright" else []
         )
+        unit_test_browsers = (
+            _detect_vitest_browsers(indexer, base_dir, test_script if isinstance(test_script, str) else "")
+            if test_cmd and unit_test_runner == "vitest"
+            else None
+        )
+        if unit_test_browsers is not None:
+            context.add_explain(
+                f"Vitest's browser mode{scope_label} launches Playwright browsers: the test job installs "
+                f"{', '.join(unit_test_browsers) or 'them'}"
+            )
         run_scripts = [
             scripts[kind]
             for kind, cmd in (("test", test_cmd), ("build", build_cmd), ("lint", lint_cmd))
@@ -866,6 +916,7 @@ class NodeDetector(BaseDetector):
             e2e_test_runner=e2e_test_runner,
             e2e_cmd=e2e_cmd,
             playwright_browsers=playwright_browsers,
+            unit_test_browsers=unit_test_browsers,
             working_dir=base_dir,
             framework=framework,
             confidence=0.95,
@@ -899,6 +950,7 @@ class NodeDetector(BaseDetector):
                     e2e_test_runner=e2e_test_runner,
                     e2e_cmd=e2e_cmd,
                     playwright_browsers=playwright_browsers,
+                    unit_test_browsers=unit_test_browsers,
                     framework=framework,
                     cache_dependency_path=cache_dependency_path,
                     package_manager_spec_file=package_manager_spec_file,

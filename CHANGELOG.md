@@ -21,7 +21,7 @@ Several detection fixes change which jobs a new workflow gets. Run `hx generate 
 - Go files outside a module, such as syntax samples in `tests/`, no longer produce a Go job that fails without a `go.mod`. Heurix warns when it skips real source files.
 - `hx check` and `hx generate` no longer report actions in a subfolder, such as `github/codeql-action/init`, as missing from `actions.lock`. The lockfile lists them by repository.
 - Projects that pin Yarn 2 or later in `packageManager` now get a `corepack enable` step. Without it the runner's Yarn 1 refused to run and every job failed.
-- Projects that use the `playwright` package only as a library, such as for Vitest's browser mode, no longer get an E2E job that finds no tests.
+- Projects that use the `playwright` package only as a library, such as for Vitest's browser mode, no longer get an E2E job that finds no tests. When Vitest's browser mode is on, the test job installs the browsers it launches.
 - C files beside Go files no longer add a C++ job to Go projects that have a Makefile.
 - Python packages that keep pytest and other test tools in a requirements file, such as `requirements/test.txt`, now install that file in CI.
 - Python packages described in `setup.cfg`, with a `pyproject.toml` that only names the build backend, are now installed in CI along with their test extra.

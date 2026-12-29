@@ -4,6 +4,7 @@ C / C++ Ecosystem Detector.
 
 from __future__ import annotations
 
+import posixpath
 import re
 from collections.abc import Sequence
 
@@ -21,15 +22,16 @@ def _join(base_dir: str, fname: str) -> str:
 
 
 def _has_root_sources(indexer: RepoIndexer, cpp_sub_dirs: Sequence[str]) -> bool:
-    if not cpp_sub_dirs:
-        return any(bool(indexer.find_files(pat)) for pat in _CPP_SOURCE_PATTERNS)
-
+    # C files beside Go files are cgo helpers, which `go build` compiles.
+    go_dirs = {posixpath.dirname(path) for path in indexer.find_files("*.go")}
     for pat in _CPP_SOURCE_PATTERNS:
         for src_file in indexer.find_files(pat):
+            if posixpath.dirname(src_file) in go_dirs:
+                continue
             if any(src_file == d or src_file.startswith(f"{d}/") for d in cpp_sub_dirs):
                 continue
             top = src_file.split("/", 1)[0].lower() if "/" in src_file else ""
-            if top and top in NON_PACKAGE_DIRS:
+            if cpp_sub_dirs and top and top in NON_PACKAGE_DIRS:
                 continue
             return True
     return False

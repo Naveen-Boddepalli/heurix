@@ -364,11 +364,16 @@ def _detect_node_e2e_runner(
     has_playwright_cfg = any(
         indexer.has_file(_join(base_dir, f"playwright.config.{ext}")) for ext in ("ts", "js", "mts", "mjs")
     )
+    # The `playwright` package is only the browser library: Vitest's browser mode uses it too, and
+    # `playwright test` finds nothing there. It counts when the project has an E2E script to run.
+    has_e2e_script = any(
+        isinstance(scripts.get(key), str) and scripts[key].strip() for key in _E2E_SCRIPT_KEYS["playwright"]
+    )
     has_playwright = (
         "@playwright/test" in deps
-        or "playwright" in deps
         or has_playwright_cfg
-        or any("playwright" in val for val in script_values)
+        or any(re.search(r"\bplaywright\s+test\b", val) for val in script_values)
+        or (has_e2e_script and ("playwright" in deps or any("playwright" in val for val in script_values)))
     )
 
     has_cypress_cfg = indexer.has_file(_join(base_dir, "cypress.json")) or any(

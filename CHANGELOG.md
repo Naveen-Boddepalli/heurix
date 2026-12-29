@@ -11,6 +11,16 @@ All notable changes to Heurix (`hx`) are documented here.
 ### Fixed
 
 - `hx generate` no longer deletes or rewrites a hand-written job because a step has a name like `Run tests (excluding WPT)` or `Build (release)`. Only the exact step names Heurix writes mark a job as its own.
+- Projects in sample folders such as `testdata/` and `_examples/` no longer get their own CI jobs.
+- Go files outside a module, such as syntax samples in `tests/`, no longer produce a Go job that fails without a `go.mod`. Heurix warns when it skips real source files.
+- `hx check` and `hx generate` no longer report actions in a subfolder, such as `github/codeql-action/init`, as missing from `actions.lock`. The lockfile lists them by repository.
+- Projects that pin Yarn 2 or later in `packageManager` now get a `corepack enable` step. Without it the runner's Yarn 1 refused to run and every job failed.
+- Projects that use the `playwright` package only as a library, such as for Vitest's browser mode, no longer get an E2E job that finds no tests.
+- C files beside Go files no longer add a C++ job to Go projects that have a Makefile.
+- Python packages that keep pytest and other test tools in a requirements file, such as `requirements/test.txt`, now install that file in CI.
+- Python packages described in `setup.cfg`, with a `pyproject.toml` that only names the build backend, are now installed in CI along with their test extra.
+- Placeholder `test` scripts that only print a message and exit with an error, as in some starter templates, are no longer run in CI.
+- Compose services that share a port, such as plain and TLS versions of one server, no longer produce a job that can't start. Heurix runs the first and warns about the other.
 - `hx` no longer crashes when its output uses a non-UTF-8 encoding, such as redirected output on Windows. Unsupported symbols print as `?`, and `hx scan` escapes them so its JSON keeps every name.
 - Workflow and job defaults such as `shell: bash` no longer cause duplicate CI or false drift reports for standalone Node tests.
 - `hx check` now reports drift when generated CI sets up Node but omits or disables the standalone `node --test` step.

@@ -23,6 +23,7 @@ from heurix.core.paths import existing_variant
 from heurix.detectors import analyze_repository, stable_repo_name
 
 runner = CliRunner()
+LANGUAGES = ("python", "node", "go", "rust", "cpp")
 PYTHON_REPO = {
     "requirements.txt": "pytest\n",
     "test_app.py": "def test_ok():\n    assert True\n",
@@ -431,6 +432,55 @@ def test_written_by_heurix_recognises_each_kind_of_generated_job():
     assert not _written_by_heurix(hand_written, {"steps": []}, heurix_workflow=False)
     assert not _written_by_heurix(renamed_checkout, {"steps": []}, heurix_workflow=False)
     assert _written_by_heurix(hand_written, {"steps": []}, heurix_workflow=True)
+
+
+def test_hand_written_job_with_a_parenthesised_test_step_is_kept(tmp_path: Path):
+    # nodejs/undici: the job was deleted, along with another job's `needs` entry for it.
+    workflow = """name: CI
+on: [push, pull_request]
+jobs:
+  test-without-intl:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout Repository
+        uses: actions/checkout@v7
+      - name: Run tests (excluding WPT)
+        run: npm run test:without-intl
+  test-release:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout Repository
+        uses: actions/checkout@v7
+      - name: Build (release)
+        run: npm run build
+  automerge:
+    needs:
+      - test-without-intl
+      - test-release
+    runs-on: ubuntu-latest
+    steps:
+      - run: echo merge
+"""
+    repo = _write(
+        tmp_path,
+        {"package.json": '{"scripts": {"test": "jest"}}', ".github/workflows/ci.yml": workflow},
+    )
+    before = YAML(typ="safe").load(workflow)["jobs"]
+    _generate(repo)
+    jobs = YAML(typ="safe").load((repo / ".github/workflows/ci.yml").read_text(encoding="utf-8"))["jobs"]
+    assert {name: jobs.get(name) for name in before} == before
+    assert "test" in jobs
+
+
+def test_generated_step_names_are_recognised_for_every_language_and_runner():
+    from heurix.core.merger import _generated_test_keys
+
+    names = [f"{kind} ({lang})" for kind in ("Run tests", "Lint code", "Build") for lang in LANGUAGES]
+    names += ["Run E2E tests (playwright)", "Run E2E tests (cypress)"]
+    for name in names:
+        assert _generated_test_keys({"steps": [{"name": name, "run": "x"}]}) == {name.lower()}
+    for name in ("Run tests (excluding WPT)", "Run E2E tests (chrome)", "Build (release)", "Lint code (all)"):
+        assert not _generated_test_keys({"steps": [{"name": name, "run": "x"}]})
 
 
 HEADER = "# Synthesized deterministically by Heurix (hx)\n"

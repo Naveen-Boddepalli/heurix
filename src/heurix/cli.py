@@ -7,10 +7,6 @@ from __future__ import annotations
 import shutil
 from pathlib import Path
 
-from rich.console import Console
-from rich.markup import escape
-from rich.panel import Panel
-
 from heurix import __version__
 from heurix.core.context import ProjectContext
 from heurix.core.drift import DriftDetector, DriftFinding
@@ -43,6 +39,7 @@ from heurix.ui.prompts import (
     resolve_context_ambiguities,
 )
 from heurix.ui.report import REPORT_FORMATS, render_json, render_markdown, render_sarif
+from heurix.ui.terminal import Console, Panel, escape
 
 console = Console()
 # Diagnostics go here when stdout carries a machine-readable report.

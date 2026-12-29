@@ -4,6 +4,10 @@ All notable changes to Heurix (`hx`) are documented here.
 
 ## Unreleased
 
+### Changed
+
+- The default Python installation now uses plain terminal output without Rich, Pygments or Markdown rendering dependencies. Install `heurix[rich]` for styled output or `heurix[interactive]` for styling and arrow-key menus.
+
 ### Fixed
 
 - Workflow and job defaults such as `shell: bash` no longer cause duplicate CI or false drift reports for standalone Node tests.

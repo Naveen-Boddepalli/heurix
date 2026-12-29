@@ -861,7 +861,7 @@ classifiers = [
     py_det.analyze(RepoIndexer(cls_repo), cls_ctx)
     py_cls = cls_ctx.get_language("python")
     assert py_cls.runtime_version == "3.11"
-    assert py_cls.matrix_versions == ["3.9", "3.10", "3.11", "3.12"]
+    assert py_cls.matrix_versions == ["3.10", "3.11", "3.12"]
 
     # 2. Single .python-version + single classifier must NOT trigger matrix_versions
     single_py = tmp_path / "single_py"

@@ -9,7 +9,7 @@ import pytest
 from heurix.core.context import LanguageContext
 from heurix.detectors import analyze_repository
 
-TOX = "[tox]\nenvlist = py36,py37,py38,py39\n"
+TOX = "[tox]\nenvlist = py38,py39,py310,py311\n"
 
 
 def _python(root: Path, requires: str | None = None, **files: str) -> LanguageContext:
@@ -26,16 +26,16 @@ def _python(root: Path, requires: str | None = None, **files: str) -> LanguageCo
 
 
 def test_versions_missing_from_the_runner_are_left_out(tmp_path: Path) -> None:
-    assert _python(tmp_path, tox__ini=TOX).matrix_versions == ["3.8", "3.9"]
+    assert _python(tmp_path, tox__ini=TOX).matrix_versions == ["3.10", "3.11"]
 
 
 def test_versions_requires_python_excludes_are_left_out(tmp_path: Path) -> None:
-    # PyO3/maturin's test crates: an old tox.ini beside requires-python >=3.9.
-    python = _python(tmp_path, ">=3.9", tox__ini=TOX)
-    assert python.matrix_versions == [] and python.runtime_version == "3.9"
+    # PyO3/maturin's test crates: an old tox.ini beside a newer requires-python.
+    python = _python(tmp_path, ">=3.12", tox__ini=TOX)
+    assert python.matrix_versions == [] and python.runtime_version == "3.12"
 
 
-@pytest.mark.parametrize(("requires", "expected"), [(">=3.6", "3.8"), (">=3.10", "3.10")])
+@pytest.mark.parametrize(("requires", "expected"), [(">=3.6", "3.10"), (">=3.9", "3.10"), (">=3.11", "3.11")])
 def test_oldest_allowed_version_is_installable(tmp_path: Path, requires: str, expected: str) -> None:
     assert _python(tmp_path, requires).runtime_version == expected
 
@@ -48,7 +48,7 @@ def test_oldest_allowed_version_is_installable(tmp_path: Path, requires: str, ex
     ],
 )
 def test_uv_and_other_runners_keep_old_versions(tmp_path: Path, files: dict[str, str]) -> None:
-    assert _python(tmp_path, tox__ini=TOX, **files).matrix_versions == ["3.6", "3.7", "3.8", "3.9"]
+    assert _python(tmp_path, tox__ini=TOX, **files).matrix_versions == ["3.8", "3.9", "3.10", "3.11"]
 
 
 def test_versions_set_in_heurix_toml_are_kept(tmp_path: Path) -> None:

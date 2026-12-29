@@ -32,8 +32,8 @@ _CLASSIFIER_PYTHON_RE = re.compile(r"Programming Language :: Python :: (3\.\d+)"
 _TOX_PY_FACTOR_RE = re.compile(r"^(?:py)?(3)\.?(\d+)$", re.IGNORECASE)
 
 
-# actions/python-versions has no Python 3.7 or older for Ubuntu 24.04, today's ubuntu-latest.
-_OLDEST_PYTHON = (3, 8)
+# ubuntu-latest is Ubuntu 26.04, and actions/python-versions has nothing older than 3.10 for it.
+_OLDEST_PYTHON = (3, 10)
 _RUNNER_POLICY_RE = re.compile(r"^\s*(?:runner|os|runs[_-]on)\s*=|^\s*\[ci\.runners\]", re.MULTILINE)
 
 

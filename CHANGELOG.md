@@ -28,7 +28,7 @@ Several detection fixes change which jobs a new workflow gets. Run `hx generate 
 - Placeholder `test` scripts that only print a message and exit with an error, as in some starter templates, are no longer run in CI.
 - Compose services that share a port, such as plain and TLS versions of one server, no longer produce a job that can't start. Heurix runs the first and warns about the other.
 - `hx check` no longer reports missing Node setup for a folder that also holds Rust or other code, when a workspace-wide job already covers its Node package.
-- Python jobs no longer ask for versions that Ubuntu 24.04 runners can't install (3.7 and older) or that `requires-python` rules out. uv projects, custom runners and versions set in `.heurix.toml` keep them.
+- Python jobs no longer ask for versions that `ubuntu-latest` (now Ubuntu 26.04) can't install (3.9 and older) or that `requires-python` rules out. uv projects, custom runners and versions set in `.heurix.toml` keep them.
 - Python jobs install an extra only when it is named for development or testing, contains pytest, or is `all`. Before, a project such as Scrapy got its first extra, an unrelated interactive shell.
 - Folders that can't build on their own no longer get CI jobs: CMake files that another build includes, a `vcpkg.json` without a `CMakeLists.txt`, and a `package.json` that only sets the module type. A Makefile around a Python C extension no longer adds a C++ job.
 - `hx` no longer crashes when its output uses a non-UTF-8 encoding, such as redirected output on Windows. Unsupported symbols print as `?`, and `hx scan` escapes them so its JSON keeps every name.

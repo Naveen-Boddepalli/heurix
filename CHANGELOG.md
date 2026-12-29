@@ -2,11 +2,17 @@
 
 All notable changes to Heurix (`hx`) are documented here.
 
-## Unreleased
+## 1.1.0 — 2026-12-29
+
+### Upgrading from 1.0.0
+
+New installs print plain text. To keep styled output, install `heurix[rich]`. Upgrading an existing environment in place usually keeps styling, because pip leaves Rich installed. Commands, flags, exit codes and JSON fields keep their meanings.
+
+Several detection fixes change which jobs a new workflow gets. Run `hx generate --dry-run --diff` to review the effect on an existing repository.
 
 ### Changed
 
-- The default Python installation now uses plain terminal output without Rich, Pygments or Markdown rendering dependencies. Install `heurix[rich]` for styled output or `heurix[interactive]` for styling and arrow-key menus.
+- The default Python installation is now about 2 MB, down from about 8 MB. It uses plain terminal output without Rich, Pygments or Markdown rendering dependencies. Install `heurix[rich]` for styled output or `heurix[interactive]` for styling and arrow-key menus.
 
 ### Fixed
 

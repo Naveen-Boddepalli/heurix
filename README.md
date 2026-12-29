@@ -302,8 +302,8 @@ heurix/
 │       │   ├── maintenance.py
 │       │   └── kubernetes.py
 │       └── ui/
-│           ├── console.py          # Rich explain-tree and summary tables
-│           ├── differ.py           # Colorized terminal diff viewer
+│           ├── console.py          # Explain-tree and summary tables
+│           ├── differ.py           # Terminal diff viewer
 │           ├── prompts.py          # Interactive conflict resolution prompts
 │           └── report.py           # hx check --format json / sarif report renderers
 └── tests/                          # pytest suite (coverage gated in CI)

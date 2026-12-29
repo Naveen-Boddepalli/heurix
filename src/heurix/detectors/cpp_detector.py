@@ -13,6 +13,7 @@ from heurix.core.indexer import RepoIndexer
 from heurix.core.monorepo import NON_PACKAGE_DIRS, discover_monorepo_topology
 from heurix.detectors.base import BaseDetector
 
+_PYTHON_EXTENSION_RE = re.compile(r"\bext_modules\b|\bExtension\s*\(")
 _STRICT_ROOT_INDICATORS = ("CMakeLists.txt", "conanfile.txt", "conanfile.py", "vcpkg.json")
 _CPP_SOURCE_PATTERNS = ("*.cpp", "*.cc", "*.cxx", "*.hpp", "*.hxx", "*.c", "*.h")
 
@@ -45,6 +46,10 @@ def _has_root_cpp(indexer: RepoIndexer, cpp_sub_dirs: Sequence[str]) -> bool:
     """
     if any(indexer.has_file(f) for f in _STRICT_ROOT_INDICATORS):
         return True
+    if _PYTHON_EXTENSION_RE.search(indexer.read_text("setup.py") or ""):
+        # The C code is a Python extension that `pip install` builds, and the Makefile holds
+        # shortcuts (python-pillow/Pillow's `make test` runs pytest).
+        return False
     return indexer.has_file("Makefile") and _has_root_sources(indexer, cpp_sub_dirs)
 
 

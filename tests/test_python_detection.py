@@ -569,6 +569,22 @@ def test_setup_cfg_without_a_test_extra_installs_the_package_and_pytest(tmp_path
     assert _py(_write(tmp_path, files)).install_cmd == "pip install -e . pytest"
 
 
+@pytest.mark.parametrize(
+    ("extras", "install"),
+    [
+        ('bpython = ["bpython"]\ns3 = ["boto3"]', "pip install -e . pytest"),
+        ('docs = ["sphinx"]\ntests = ["pytest"]', "pip install -e '.[tests]'"),
+        ('docs = ["sphinx"]\nqa = ["pytest>=8"]', "pip install -e '.[qa]'"),
+        ('s3 = ["boto3"]\nall = ["boto3"]', "pip install -e '.[all]' pytest"),
+        ('test = ["pytest"]\ndev = ["ruff", "pytest"]', "pip install -e '.[dev]'"),
+    ],
+)
+def test_only_an_extra_for_testing_is_installed(tmp_path: Path, extras: str, install: str):
+    # scrapy/scrapy: the first extra is bpython, an interactive shell.
+    pyproject = f'[project]\nname = "a"\nversion = "1"\n[project.optional-dependencies]\n{extras}\n'
+    assert _py(_write(tmp_path, {"pyproject.toml": pyproject, "tests/test_a.py": TEST_FILE})).install_cmd == install
+
+
 def test_requirements_file_without_pytest_is_not_guessed_at(tmp_path: Path):
     py = _py(_write(tmp_path, {**SETUP_PY, "requirements-dev.txt": "sphinx\n"}))
     assert py.install_cmd == "pip install -e . pytest"

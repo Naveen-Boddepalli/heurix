@@ -23,6 +23,7 @@ All notable changes to Heurix (`hx`) are documented here.
 - Compose services that share a port, such as plain and TLS versions of one server, no longer produce a job that can't start. Heurix runs the first and warns about the other.
 - `hx check` no longer reports missing Node setup for a folder that also holds Rust or other code, when a workspace-wide job already covers its Node package.
 - Python jobs no longer ask for versions that Ubuntu 24.04 runners can't install (3.7 and older) or that `requires-python` rules out. uv projects, custom runners and versions set in `.heurix.toml` keep them.
+- Python jobs install an extra only when it is named for development or testing, contains pytest, or is `all`. Before, a project such as Scrapy got its first extra, an unrelated interactive shell.
 - `hx` no longer crashes when its output uses a non-UTF-8 encoding, such as redirected output on Windows. Unsupported symbols print as `?`, and `hx scan` escapes them so its JSON keeps every name.
 - Workflow and job defaults such as `shell: bash` no longer cause duplicate CI or false drift reports for standalone Node tests.
 - `hx check` now reports drift when generated CI sets up Node but omits or disables the standalone `node --test` step.

@@ -326,6 +326,17 @@ def _requirements_closure(indexer: RepoIndexer, paths: Sequence[str]) -> list[st
     return seen
 
 
+def _ci_extra(extras: dict[str, Any]) -> str | None:
+    """The extra that brings test tools, or None: `scrapy[bpython]` would only add an unrelated package."""
+    for name in _CI_GROUP_NAMES:
+        if name in extras:
+            return name
+    for name, specs in extras.items():
+        if _has_pytest(_installed_names(_string_list(specs), "", {})):
+            return name
+    return "all" if "all" in extras else None
+
+
 def _setup_cfg_package(content: str) -> tuple[str, list[str], dict[str, Any]] | None:
     """(name, dependencies, extras) of a package that setuptools reads from setup.cfg, or None."""
     parser = configparser.ConfigParser(interpolation=None)
@@ -802,9 +813,9 @@ class PythonDetector(BaseDetector):
             extra = None
             if cfg_package is not None:
                 project_name, project_deps, opt_deps = cfg_package
-                extra = next((e for e in _CI_GROUP_NAMES if e in opt_deps), None)
+                extra = _ci_extra(opt_deps)
             elif installable and opt_deps:
-                extra = "dev" if "dev" in opt_deps else "test" if "test" in opt_deps else next(iter(opt_deps))
+                extra = _ci_extra(opt_deps)
             groups = [g for g in _CI_GROUP_NAMES if g in dep_groups]
             if not _has_pytest(_installed_names([s for g in groups for s in _group_specs(dep_groups, g)], "", {})):
                 test_group = _pytest_group(dep_groups, set(groups))

@@ -10,6 +10,7 @@ start. This pass runs after every detector and:
 1. Merges services of the same kind and scope into one entry.
 2. Makes sure every Postgres service has credentials, because the official
    image refuses to start without ``POSTGRES_PASSWORD``.
+3. Drops services that can't start because another one has their port.
 """
 
 from __future__ import annotations
@@ -249,12 +250,44 @@ def _ensure_default_ports(context: ProjectContext) -> None:
             )
 
 
+def _drop_port_clashes(context: ProjectContext) -> None:
+    """
+    Keep the first of the services that publish the same port to the same jobs.
+
+    Compose files list alternatives that are started one at a time (hashicorp/vault-action
+    has `vault` and `vault-tls`, both on 8200). A CI job starts all its services at once,
+    so the second one can't bind the port and the job fails.
+    """
+    kept: list[ServiceRequirement] = []
+    for svc in context.services:
+        clash = next(
+            (
+                other
+                for other in kept
+                if set(other.ports) & set(svc.ports)
+                and other.package_path == svc.package_path
+                and (other.consumer_dirs == svc.consumer_dirs or not other.consumer_dirs or not svc.consumer_dirs)
+            ),
+            None,
+        )
+        if clash is None:
+            kept.append(svc)
+            continue
+        port = min(set(clash.ports) & set(svc.ports))
+        context.add_warning(
+            f"Services '{clash.name}' and '{svc.name}' both use port {port}, so CI runs only '{clash.name}'. "
+            f"To run '{svc.name}' instead, add '{clash.name}' to [services] exclude in .heurix.toml."
+        )
+    context.services = kept
+
+
 def reconcile_services(context: ProjectContext, indexer: RepoIndexer | None = None) -> None:
     """Deduplicate backing services, publish default ports, and fill database credentials."""
     if not context.services:
         return
     _dedupe_services(context)
     _ensure_default_ports(context)
+    _drop_port_clashes(context)
     _ensure_postgres_credentials(context, indexer)
     _ensure_mysql_credentials(context)
 

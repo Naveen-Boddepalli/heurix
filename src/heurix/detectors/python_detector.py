@@ -312,6 +312,30 @@ def _requirements_closure(indexer: RepoIndexer, paths: Sequence[str]) -> list[st
     return seen
 
 
+def _setup_cfg_package(content: str) -> tuple[str, list[str], dict[str, Any]] | None:
+    """(name, dependencies, extras) of a package that setuptools reads from setup.cfg, or None."""
+    parser = configparser.ConfigParser(interpolation=None)
+    parser.optionxform = str  # type: ignore[assignment, method-assign]
+    try:
+        parser.read_string(content)
+    except configparser.Error:
+        return None
+    name = parser.get("metadata", "name", fallback="").strip()
+    if not name:
+        return None
+
+    def specs(value: str) -> list[str]:
+        lines = [line.strip() for line in value.splitlines()]
+        return [line for line in lines if line and not line.startswith(("#", "file:"))]
+
+    extras = dict(parser.items("options.extras_require")) if parser.has_section("options.extras_require") else {}
+    return (
+        _normalize_name(name),
+        specs(parser.get("options", "install_requires", fallback="")),
+        {extra: specs(value) for extra, value in extras.items()},
+    )
+
+
 def _test_requirements(indexer: RepoIndexer, base_dir: str) -> tuple[str, set[str]] | None:
     """The requirements file that brings in pytest, test files before dev files, and the names it installs."""
     for candidate in sorted(_DEV_REQUIREMENTS_FILES, key=lambda name: "test" not in name):
@@ -735,9 +759,16 @@ class PythonDetector(BaseDetector):
             )
         elif indexer.has_file(pyproject_path):
             pip_install = True
-            installable = bool(project_sec) or indexer.has_file(setup_py)
+            # Before `[project]`, setuptools packages kept their metadata in setup.cfg (django/channels).
+            cfg_package = None
+            if not project_sec and not isinstance(tool_sec.get("poetry"), dict):
+                cfg_package = _setup_cfg_package(indexer.read_text(_join(base_dir, "setup.cfg")) or "")
+            installable = bool(project_sec) or indexer.has_file(setup_py) or cfg_package is not None
             extra = None
-            if installable and opt_deps:
+            if cfg_package is not None:
+                project_name, project_deps, opt_deps = cfg_package
+                extra = next((e for e in _CI_GROUP_NAMES if e in opt_deps), None)
+            elif installable and opt_deps:
                 extra = "dev" if "dev" in opt_deps else "test" if "test" in opt_deps else next(iter(opt_deps))
             groups = [g for g in _CI_GROUP_NAMES if g in dep_groups]
             if not _has_pytest(_installed_names([s for g in groups for s in _group_specs(dep_groups, g)], "", {})):

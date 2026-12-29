@@ -220,6 +220,33 @@ def parse_pnpm_workspace(content: str) -> list[str]:
     return _normalize_pattern_sequence(packages)
 
 
+_CMAKE_PROJECT_RE = re.compile(r"^\s*(?:project|cmake_minimum_required)\s*\(", re.IGNORECASE | re.MULTILINE)
+_PACKAGE_JSON_CONTENT = ("name", "scripts", "dependencies", "devDependencies", "workspaces")
+
+
+def _is_standalone(indexer: RepoIndexer, pkg_dir: str, lang: str, manifests: set[str]) -> bool:
+    """
+    False for a manifest that only means something to a larger project.
+
+    - CMake files without `project()` or `cmake_minimum_required()` are fragments that another build includes: every module
+      of opencv/opencv_contrib builds only inside OpenCV.
+    - vcpkg.json lists dependencies, and without a CMakeLists.txt there is nothing to configure
+      (curl/trurl keeps one beside a Visual Studio project).
+    - A package.json with only `"type": "module"` tells Node how to load the files (moment/luxon).
+    """
+    if lang == "cpp":
+        if "CMakeLists.txt" in manifests:
+            return bool(_CMAKE_PROJECT_RE.search(indexer.read_text(f"{pkg_dir}/CMakeLists.txt") or ""))
+        return manifests != {"vcpkg.json"} or indexer.has_file(f"{pkg_dir}/Makefile")
+    if lang == "node":
+        try:
+            data = json.loads(indexer.read_text(f"{pkg_dir}/package.json") or "")
+        except ValueError:
+            return True
+        return not isinstance(data, dict) or any(key in data for key in _PACKAGE_JSON_CONTENT)
+    return True
+
+
 def parse_package_json_workspaces(content: str) -> list[str]:
     """
     Parse `workspaces` from package.json supporting both npm/Yarn list format
@@ -583,6 +610,9 @@ def discover_monorepo_topology(indexer: RepoIndexer) -> MonorepoTopology:
             in_preferred_group = len(dir_parts) == 2 and top_group in _PYTHON_PREFERRED_GROUPS
             if not in_preferred_group and pkg_dir not in dirs_with_py:
                 continue
+
+        if not _is_standalone(indexer, pkg_dir, lang, manifests):
+            continue
 
         if lang == "cpp" and manifests == {"CMakeLists.txt"}:
             has_parent_cmake = has_root_cmake or (

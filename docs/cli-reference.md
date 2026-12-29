@@ -22,7 +22,7 @@ hx generate [OPTIONS]
 | `--path <dir>` | `-p` | `.` | Root directory of the repository to scan. |
 | `--explain / --no-explain` | | `True` | Print the step-by-step heuristic reasoning tree. |
 | `--dry-run` | | `False` | Preview generated outputs without modifying disk. |
-| `--diff` | `-d` | `False` | Display a colorized diff of proposed changes. |
+| `--diff` | `-d` | `False` | Display a diff of proposed changes. Install `heurix[rich]` for color. |
 | `--yes` | `-y` | `False` | Non-interactive mode; apply merged changes without prompts. |
 | `--k8s / --no-k8s` | | `True` | Synthesize Kubernetes manifests when the repository has a Dockerfile and asks for them (`[kubernetes]` or `[ci] include_k8s = true` in `.heurix.toml`, or earlier `k8s/` output). |
 

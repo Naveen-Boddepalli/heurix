@@ -6,13 +6,8 @@ from __future__ import annotations
 
 from collections.abc import Mapping, Sequence
 
-from rich.console import Console
-from rich.panel import Panel
-from rich.table import Table
-from rich.text import Text
-from rich.tree import Tree
-
 from heurix.core.context import ProjectContext
+from heurix.ui.terminal import Console, Panel, Table, Text, Tree
 
 console = Console()
 

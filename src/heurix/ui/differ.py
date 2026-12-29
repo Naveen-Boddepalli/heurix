@@ -7,12 +7,7 @@ from __future__ import annotations
 import difflib
 import shutil
 
-from rich import box
-from rich.console import Console
-from rich.markup import escape
-from rich.panel import Panel
-from rich.table import Table
-from rich.text import Text
+from heurix.ui.terminal import Console, Panel, Table, Text, box, escape
 
 console = Console()
 

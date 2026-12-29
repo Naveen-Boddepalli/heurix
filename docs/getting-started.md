@@ -12,7 +12,7 @@ pipx install heurix
 pip install heurix
 ```
 
-Interactive prompts read plain line input by default. For arrow-key menus, add the optional extra: `pipx install "heurix[interactive]"`.
+The default install uses plain text and line-based prompts. For styled tables, colorized diffs and progress indicators, use `pipx install "heurix[rich]"`. For styled output and arrow-key menus, use `pipx install "heurix[interactive]"`.
 
 Or install via the standalone shell script:
 
@@ -46,7 +46,7 @@ Run a dry-run preview first to see the reasoning tree and generated files:
 hx generate --dry-run
 ```
 
-Preview a colorized terminal diff against existing files:
+Preview a terminal diff against existing files:
 
 ```bash
 hx generate --diff

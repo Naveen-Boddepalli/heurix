@@ -1,7 +1,7 @@
 """
 Interactive Ambiguity Resolution and Hook Prompts with Non-TTY / EOFError Safety.
 
-Uses questionary when the optional ``interactive`` extra is installed, rich prompts otherwise.
+Uses questionary when the optional ``interactive`` extra is installed, line-based prompts otherwise.
 """
 
 from __future__ import annotations
@@ -10,10 +10,6 @@ import sys
 from collections.abc import Callable, Sequence
 from typing import Any
 
-from rich.console import Console
-from rich.markup import escape
-from rich.prompt import Confirm
-
 from heurix.core.context import (
     DeploymentTarget,
     LanguageContext,
@@ -21,6 +17,7 @@ from heurix.core.context import (
     ProjectContext,
     ServiceRequirement,
 )
+from heurix.ui.terminal import Confirm, Console, escape
 
 console = Console()
 
@@ -29,7 +26,7 @@ console = Console()
 # Prompt backends
 # ---------------------------------------------------------------------------
 # questionary (arrow-key menus) is optional: `pip install "heurix[interactive]"`.
-# Without it, prompts fall back to rich's line-based input, so the default install
+# Without it, prompts fall back to line-based input, so the default install
 # avoids questionary, prompt_toolkit and wcwidth (~10 MB). Both backends return
 # None when the user cancels (Ctrl-C), and callers treat None as "keep the default".
 

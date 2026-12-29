@@ -902,6 +902,18 @@ class DriftDetector:
                 jid for jid in ast_info.job_runtime_versions if ast_info.job_working_dirs.get(jid, ".") == "."
             ]
 
+        sets_up_language = {
+            jid
+            for jid in matching_jobs
+            if ast_info.job_runtime_versions.get(jid, {}).get(lang_key)
+            or jid in ast_info.unpinned_jobs.get(lang_key, set())
+            or jid in ast_info.version_file_jobs.get(lang_key, set())
+        }
+        if covered and not sets_up_language:
+            # A workspace-wide job covers this package. The jobs here are for another language in
+            # the same folder (solidjs/solid's Rust compiler package), so don't compare with them.
+            matching_jobs = []
+
         use_aggregate = not matching_jobs
         if not use_aggregate:
             found_versions: set[str] = set()

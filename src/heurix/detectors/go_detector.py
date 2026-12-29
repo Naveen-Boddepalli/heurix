@@ -17,7 +17,7 @@ else:
 
 from heurix.core.context import LanguageContext, MonorepoPackage, ProjectContext
 from heurix.core.indexer import RepoIndexer
-from heurix.core.monorepo import NON_PACKAGE_DIRS, discover_monorepo_topology, parse_go_work
+from heurix.core.monorepo import discover_monorepo_topology, in_non_package_dir, parse_go_work
 from heurix.detectors.base import BaseDetector
 
 
@@ -80,22 +80,14 @@ def _detect_golangci_lint(indexer: RepoIndexer, context: ProjectContext, base_di
     return None
 
 
-def _has_root_go(indexer: RepoIndexer, go_sub_dirs: Sequence[str]) -> bool:
-    if indexer.has_file("go.mod"):
-        return True
-    if indexer.has_file("go.work"):
-        return False
-    if not go_sub_dirs:
-        return bool(indexer.find_files("*.go"))
-
+def _loose_go_file(indexer: RepoIndexer, go_sub_dirs: Sequence[str]) -> str | None:
+    """A Go source file outside every module, leaving out samples such as tests/data/main.go."""
     for go_file in indexer.find_files("*.go"):
-        if any(go_file == d or go_file.startswith(f"{d}/") for d in go_sub_dirs):
+        if any(go_file.startswith(f"{d}/") for d in go_sub_dirs):
             continue
-        top = go_file.split("/", 1)[0].lower() if "/" in go_file else ""
-        if top and top in NON_PACKAGE_DIRS:
-            continue
-        return True
-    return False
+        if not in_non_package_dir(go_file.split("/")[:-1]):
+            return go_file
+    return None
 
 
 class GoDetector(BaseDetector):
@@ -262,7 +254,8 @@ class GoDetector(BaseDetector):
                 )
             return
 
-        if _has_root_go(indexer, go_sub_dirs):
+        # Go commands need a module: without go.mod, `go mod download` fails on its first run.
+        if indexer.has_file("go.mod"):
             self._analyze_go_dir(
                 indexer,
                 context,
@@ -280,6 +273,11 @@ class GoDetector(BaseDetector):
                     add_monorepo_pkg=True,
                 )
         else:
+            loose = _loose_go_file(indexer, go_sub_dirs)
+            if loose:
+                context.add_warning(
+                    f"{loose} is not in a Go module, so it gets no CI job. Run 'go mod init' to add one."
+                )
             for idx, sub_dir in enumerate(go_sub_dirs):
                 self._analyze_go_dir(
                     indexer,

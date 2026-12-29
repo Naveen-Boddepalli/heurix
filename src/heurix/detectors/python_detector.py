@@ -19,6 +19,7 @@ else:
 from heurix.core.context import LanguageContext, MonorepoPackage, ProjectContext, ServiceRequirement
 from heurix.core.indexer import RepoIndexer
 from heurix.core.monorepo import NON_PACKAGE_DIRS, discover_monorepo_topology
+from heurix.core.versions import satisfies_range
 from heurix.detectors.base import BaseDetector
 
 PYTHON_MOCK_SERVICES = {"fakeredis", "mockredispy", "testing.postgresql", "pgmock", "mongomock"}
@@ -29,6 +30,19 @@ _MOCK_DEP_PATTERN = re.compile(
 )
 _CLASSIFIER_PYTHON_RE = re.compile(r"Programming Language :: Python :: (3\.\d+)")
 _TOX_PY_FACTOR_RE = re.compile(r"^(?:py)?(3)\.?(\d+)$", re.IGNORECASE)
+
+
+# actions/python-versions has no Python 3.7 or older for Ubuntu 24.04, today's ubuntu-latest.
+_OLDEST_PYTHON = (3, 8)
+_RUNNER_POLICY_RE = re.compile(r"^\s*(?:runner|os|runs[_-]on)\s*=|^\s*\[ci\.runners\]", re.MULTILINE)
+
+
+def _python_usable(version: str, floor: tuple[int, int] | None, requires: object) -> bool:
+    """Whether CI can install `version` (at least `floor`) and `requires-python` allows it."""
+    major, minor = (int(part) for part in version.split(".")[:2])
+    if floor and (major, minor) < floor:
+        return False
+    return not requires or satisfies_range(version, str(requires)) is not False
 
 
 def _extract_pg_credentials(context: ProjectContext, indexer: RepoIndexer | None = None) -> tuple[str, str, str]:
@@ -638,7 +652,8 @@ class PythonDetector(BaseDetector):
         ):
             runtime_version = runtime_txt_match.group(1)
             version_source = "runtime.txt"
-        elif pyproject_data:
+        req_python = None
+        if pyproject_data:
             req_python = (
                 pyproject_data.get("project", {}).get("requires-python")
                 if isinstance(pyproject_data.get("project"), dict)
@@ -650,7 +665,7 @@ class PythonDetector(BaseDetector):
                 and isinstance(pyproject_data.get("tool", {}).get("poetry", {}).get("dependencies"), dict)
                 else None
             )
-            if req_python:
+            if req_python and version_source == "default":
                 match = re.search(r"(\d+\.\d+)", str(req_python))
                 if match:
                     runtime_version = match.group(1)
@@ -665,17 +680,37 @@ class PythonDetector(BaseDetector):
         tox_path = _join(base_dir, "tox.ini")
         tox_versions = _extract_tox_versions(indexer.read_text(tox_path) or "") if indexer.has_file(tox_path) else []
 
+        # setup-python can't install these on the default runner; uv downloads its own Python.
+        uses_uv = (
+            indexer.has_file(_join(base_dir, "uv.lock"))
+            or (root_lockfile is not None and root_lockfile[0] == "uv")
+            or "[tool.uv" in pyproject_content
+        )
+        floor = None if uses_uv or _RUNNER_POLICY_RE.search(indexer.read_text(".heurix.toml") or "") else _OLDEST_PYTHON
+        from_classifiers = len(classifier_versions) >= 2
+        declared = classifier_versions if from_classifiers else tox_versions
+        declared_source = "pyproject.toml" if from_classifiers else "tox.ini"
+        usable = [v for v in declared if _python_usable(v, floor, req_python)] if len(declared) >= 2 else declared
+        if usable != declared:
+            dropped = ", ".join(v for v in declared if v not in usable)
+            context.add_explain(
+                f"Leaving out Python {dropped} from {_join(base_dir, declared_source)}: the runner can't install it or "
+                "requires-python excludes it. List versions under [matrix] in .heurix.toml to choose them yourself"
+            )
+            if len(usable) == 1 and version_source == "default":
+                runtime_version, version_source = usable[0], declared_source
+        if version_range and not _python_usable(runtime_version, floor, None):
+            # `requires-python = ">=3.6"`: the oldest version the runner has, if the range allows it.
+            oldest = f"{_OLDEST_PYTHON[0]}.{_OLDEST_PYTHON[1]}"
+            if satisfies_range(oldest, version_range):
+                runtime_version = oldest
+
         matrix_versions: list[str] = []
-        if len(classifier_versions) >= 2:
-            matrix_versions = classifier_versions
+        if len(usable) >= 2:
+            matrix_versions = usable
             if version_source == "default":
                 runtime_version = matrix_versions[-1]
-                version_source = "pyproject.toml"
-        elif len(tox_versions) >= 2:
-            matrix_versions = tox_versions
-            if version_source == "default":
-                runtime_version = matrix_versions[-1]
-                version_source = "tox.ini"
+                version_source = declared_source
 
         scope_label = f" in {base_dir}" if base_dir != "." else ""
         context.add_explain(f"Detected Python {runtime_version}{scope_label} (via {version_source})")

@@ -31,6 +31,7 @@ import difflib
 import hashlib
 import json
 import os
+import re
 import shutil
 import subprocess
 import sys
@@ -152,7 +153,10 @@ def actionlint_errors(path: Path | None, actionlint: str | None) -> list[str] | 
         capture_output=True,
         text=True,
     )
-    return sorted({line for line in proc.stdout.splitlines() if line.strip()})
+    # The type listed after "in object type" depends on whether actionlint can find the repository's
+    # reusable workflows, which it can't for the copy of the original file.
+    lines = (re.sub(r" in object type \{.*", "", line) for line in proc.stdout.splitlines())
+    return sorted({line for line in lines if line.strip()})
 
 
 # ---------------------------------------------------------------------------------------------

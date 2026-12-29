@@ -26,6 +26,7 @@ Several detection fixes change which jobs a new workflow gets. Run `hx generate 
 - Python packages that keep pytest and other test tools in a requirements file, such as `requirements/test.txt`, now install that file in CI.
 - Python packages described in `setup.cfg`, with a `pyproject.toml` that only names the build backend, are now installed in CI along with their test extra.
 - Placeholder `test` scripts that only print a message and exit with an error, as in some starter templates, are no longer run in CI.
+- Standalone scripts named like `test.py` no longer get a Python job that runs `unittest` and finds no tests.
 - Compose services that share a port, such as plain and TLS versions of one server, no longer produce a job that can't start. Heurix runs the first and warns about the other.
 - `hx check` no longer reports missing Node setup for a folder that also holds Rust or other code, when a workspace-wide job already covers its Node package.
 - Python jobs no longer ask for versions that `ubuntu-latest` (now Ubuntu 26.04) can't install (3.9 and older) or that `requires-python` rules out. uv projects, custom runners and versions set in `.heurix.toml` keep them.

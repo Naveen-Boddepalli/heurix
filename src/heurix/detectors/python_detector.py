@@ -272,6 +272,12 @@ _EGG_RE = re.compile(r"#egg=([A-Za-z0-9._-]+)")
 # pytest collects these by default; unittest and Django's runner collect `test*.py`.
 _PYTEST_FILE_RE = re.compile(r"^(?:test_.*|.*_test)\.py$")
 _UNITTEST_FILE_RE = re.compile(r"^test.*\.py$")
+# What unittest can collect from a file: TestCase subclasses (often of a project's own base class),
+# `load_tests`, or tests imported from another module. A standalone `test.py` script has none.
+_UNITTEST_CONTENT_RE = re.compile(
+    r"^[ \t]*(?:(?:import|from)\b.*(?:\bunittest\b|\bimport[ \t]*\*)|class[ \t]+\w+[ \t]*\([ \t]*[^)\s])|\bload_tests\b",
+    re.MULTILINE,
+)
 _PYTEST_COLLECTION_RE = re.compile(r"python_files|--doctest-modules|--doctest-glob")
 
 
@@ -540,10 +546,16 @@ def _python_test_files(indexer: RepoIndexer, base_dir: str, other_packages: Sequ
 
 
 def _unittest_discoverable(indexer: RepoIndexer, base_dir: str, path: str) -> bool:
-    """unittest discovery only descends into packages: every directory below `base_dir` needs `__init__.py`."""
+    """
+    unittest discovery only descends into packages (every directory below `base_dir` needs
+    `__init__.py`), and a run that collects no tests fails since Python 3.12.
+    """
     prefix = "" if base_dir == "." else f"{base_dir}/"
     dirs = path[len(prefix) :].split("/")[:-1]
-    return all(indexer.has_file(f"{prefix}{'/'.join(dirs[: i + 1])}/__init__.py") for i in range(len(dirs)))
+    if not all(indexer.has_file(f"{prefix}{'/'.join(dirs[: i + 1])}/__init__.py") for i in range(len(dirs))):
+        return False
+    text = indexer.read_text(path)
+    return text is None or bool(_UNITTEST_CONTENT_RE.search(text))
 
 
 def _has_root_python(indexer: RepoIndexer, py_sub_dirs: Sequence[str]) -> bool:

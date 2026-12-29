@@ -2,7 +2,7 @@
 
 All notable changes to Heurix (`hx`) are documented here.
 
-## 1.1.0 — Unreleased
+## 1.1.0 — 2026-12-29
 
 ### Upgrading from 1.0.0
 

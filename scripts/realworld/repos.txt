@@ -32,3 +32,14 @@ dockersamples/example-voting-app        63e9150ca17af4ed05880d4245e486481f73fcb4
 spring-projects/spring-petclinic        1a87d2987d2cb7bd4247859db286b068cad1c40c
 denoland/fresh                          86d6cdeb331a719cf8b1c85bf5e43c8ffa889b3b
 sindresorhus/awesome                    bc98e517ddca672f55f9857d714fc3ea3c3540b2
+# Added 2026-12-29: repositories that exposed detection and merge bugs before 1.1.0.
+nodejs/undici                           b749f194264bdd12c79d2b8567e0b976f852ce7c
+pypa/pipx                               0804e40807c333b5fac3a3432747054ae26eed91
+sharkdp/bat                             8e3bc87e67a7b4f84b3e23a3a1e7de32dd0ab274
+go-chi/chi                              7a71d40988a63728d8a700c0667325ed29fd3933
+prettier/prettier                       3a60c0aeb7a8cf76982be21a80daa94b735fccc7
+vuejs/core                              79fb253e7fc416c8d38f2473cec57aa9527a74df
+celery/celery                           a81ddb86eb84ee395cc776ee18caa4b226ffcfc5
+prometheus/node_exporter                c6e43ff0230c20abfd84f2b5d92adb8eea4b5c88
+django/channels                         531894e5b2a825168e16fd82f1766f748f71faf4
+hashicorp/vault-action                  7d431fd58ea1fb26c3f66ea8b9d74944d4985914

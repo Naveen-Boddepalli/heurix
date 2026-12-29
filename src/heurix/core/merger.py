@@ -241,8 +241,11 @@ def _strip_parked_comments(node: Any, max_col: int) -> None:
 
 
 # Step names that say what a generated job runs: `Run tests (python)`, `Run E2E tests (playwright)`,
-# `Lint code (python)`, `Build (rust)`.
-_GENERATED_TEST_STEP_RE = re.compile(r"^(?:run (?:e2e )?tests|lint code|build) \(.+\)$")
+# `Lint code (python)`, `Build (rust)`. Only the languages and runners Heurix detects count, so a
+# hand-written `Run tests (excluding WPT)` or `Build (release)` doesn't make a job Heurix's.
+_GENERATED_TEST_STEP_RE = re.compile(
+    r"^(?:(?:run tests|lint code|build) \((?:python|node|go|rust|cpp)\)|run e2e tests \((?:playwright|cypress)\))$"
+)
 # Runtime set up by a generated job that only installs dependencies (a package with no tests or linter).
 _SETUP_ACTION_LANGUAGES = {
     "actions/setup-python": "python",

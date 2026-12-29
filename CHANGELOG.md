@@ -10,6 +10,7 @@ All notable changes to Heurix (`hx`) are documented here.
 
 ### Fixed
 
+- `hx generate` no longer deletes or rewrites a hand-written job because a step has a name like `Run tests (excluding WPT)` or `Build (release)`. Only the exact step names Heurix writes mark a job as its own.
 - `hx` no longer crashes when its output uses a non-UTF-8 encoding, such as redirected output on Windows. Unsupported symbols print as `?`, and `hx scan` escapes them so its JSON keeps every name.
 - Workflow and job defaults such as `shell: bash` no longer cause duplicate CI or false drift reports for standalone Node tests.
 - `hx check` now reports drift when generated CI sets up Node but omits or disables the standalone `node --test` step.

@@ -119,6 +119,19 @@ def test_check_reports_actions_missing_from_the_lockfile(tmp_path: Path):
     assert "gh actions-lock" in findings[0].recommendation
 
 
+def test_subfolder_actions_are_locked_under_their_repository(tmp_path: Path):
+    # `gh actions-lock` records `github/codeql-action@v4` for `github/codeql-action/init@v4`.
+    lock = "version: 'v0.0.3'\nworkflows:\n  '.github/workflows/scan.yml':\n    - 'github/codeql-action@v4'\n"
+    _write(tmp_path, ".github/workflows/actions.lock", lock)
+    workflow = "jobs:\n  t:\n    runs-on: ubuntu-latest\n    steps:\n      - uses: GitHub/codeql-action/init@{}\n"
+    _write(tmp_path, ".github/workflows/scan.yml", workflow.format("v4"))
+    assert DriftDetector(tmp_path)._check_lockfile_coverage() == []
+
+    _write(tmp_path, ".github/workflows/scan.yml", workflow.format("v3"))
+    findings = DriftDetector(tmp_path)._check_lockfile_coverage()
+    assert len(findings) == 1 and "GitHub/codeql-action/init@v3" in findings[0].issue
+
+
 def test_check_warns_about_an_unreadable_lockfile(tmp_path: Path):
     _write(tmp_path, ".github/workflows/actions.lock", "- just a list\n")
 

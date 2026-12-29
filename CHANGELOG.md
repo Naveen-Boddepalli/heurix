@@ -10,6 +10,7 @@ All notable changes to Heurix (`hx`) are documented here.
 
 ### Fixed
 
+- `hx check` and `hx generate` no longer report actions in a subfolder, such as `github/codeql-action/init`, as missing from `actions.lock`. The lockfile lists them by repository.
 - `hx` no longer crashes when its output uses a non-UTF-8 encoding, such as redirected output on Windows. Unsupported symbols print as `?`, and `hx scan` escapes them so its JSON keeps every name.
 - Workflow and job defaults such as `shell: bash` no longer cause duplicate CI or false drift reports for standalone Node tests.
 - `hx check` now reports drift when generated CI sets up Node but omits or disables the standalone `node --test` step.

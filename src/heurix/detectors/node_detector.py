@@ -353,18 +353,50 @@ _E2E_SCRIPT_KEYS = {
 }
 
 
+# Skips types: `import type {...} from` and `import('@playwright/test').Browser`.
+_PW_TEST_MODULE_RE = re.compile(
+    r"""(?:\bimport\s+(?!type\b)(?P<named>[^;'"`]*?)\s*\bfrom\s*|\b(?:import|require)\s*\(\s*)"""
+    r"""['"]@playwright/test['"](?!\s*\)\s*\.\s*[A-Z])"""
+)
+_JS_GLOBS = ("*.ts", "*.tsx", "*.mts", "*.cts", "*.js", "*.jsx", "*.mjs", "*.cjs")
+
+
+def _playwright_only_launches_browsers(indexer: RepoIndexer, base_dir: str, exclude_dirs: Sequence[str]) -> bool:
+    """
+    Whether every file that loads `@playwright/test` takes only browsers from it, such as Svelte's
+    `import { chromium } from '@playwright/test'` in Vitest suites. `playwright test` fails there.
+    """
+    found = False
+    for glob in _JS_GLOBS:
+        for path in indexer.find_files(glob):
+            if not _matches_scope(path, base_dir, exclude_dirs):
+                continue
+            text = indexer.read_text(path) or ""
+            if "@playwright/test" not in text:
+                continue
+            for match in _PW_TEST_MODULE_RE.finditer(_strip_js_comments(text)):
+                names = match["named"]
+                # A default, namespace or dynamic import can reach `test` in ways this doesn't follow.
+                if names is None or not names.startswith("{") or re.search(r"\b(?:test|default)\b", names):
+                    return False
+                found = True
+    return found
+
+
 def _detect_node_e2e_runner(
     indexer: RepoIndexer,
     base_dir: str,
     deps: dict[str, Any],
     scripts: dict[str, Any],
     package_manager: str,
+    exclude_dirs: Sequence[str] = (),
 ) -> tuple[str | None, str | None]:
     """Detect E2E test runner ('playwright' or 'cypress') and resolved command without prompting."""
     script_values = [val.lower() for val in scripts.values() if isinstance(val, str)]
 
     has_playwright_cfg = any(
-        indexer.has_file(_join(base_dir, f"playwright.config.{ext}")) for ext in ("ts", "js", "mts", "mjs")
+        indexer.has_file(_join(base_dir, f"playwright.config.{ext}"))
+        for ext in ("ts", "js", "mts", "mjs", "cts", "cjs")
     )
     # The `playwright` package is only the browser library: Vitest's browser mode uses it too, and
     # `playwright test` finds nothing there. It counts when the project has an E2E script to run.
@@ -372,10 +404,13 @@ def _detect_node_e2e_runner(
         isinstance(scripts.get(key), str) and scripts[key].strip() for key in _E2E_SCRIPT_KEYS["playwright"]
     )
     has_playwright = (
-        "@playwright/test" in deps
-        or has_playwright_cfg
+        has_playwright_cfg
         or any(re.search(r"\bplaywright\s+test\b", val) for val in script_values)
         or (has_e2e_script and ("playwright" in deps or any("playwright" in val for val in script_values)))
+        or (
+            "@playwright/test" in deps
+            and (has_e2e_script or not _playwright_only_launches_browsers(indexer, base_dir, exclude_dirs))
+        )
     )
 
     has_cypress_cfg = indexer.has_file(_join(base_dir, "cypress.json")) or any(
@@ -552,6 +587,34 @@ def _detect_vitest_browsers(indexer: RepoIndexer, base_dir: str, test_script: st
                     uses_playwright = True
                     browsers.update(_VITEST_BROWSER_NAME_RE.findall(block))
     return [b for b in _PW_BROWSER_ORDER if b in browsers] if uses_playwright else None
+
+
+_NG_TEST_RE = re.compile(r"(?:npx\s+)?ng\s+test(?P<args>(?:\s+[\w@./:=,-]+)*)")
+_KARMA_BUILDER_RE = re.compile(r"""["']@angular(?:-devkit/build-angular|/build):karma["']""")
+
+
+def _karma_ci_flags(indexer: RepoIndexer, base_dir: str, deps: dict[str, Any], scripts: dict[str, Any]) -> str | None:
+    """
+    Flags that make Angular's `ng test` finish in CI, or None when it isn't a plain Karma run.
+
+    Karma keeps watching for changes until the job times out, and its default Chrome needs a display.
+    """
+    script = scripts.get("test")
+    match = _NG_TEST_RE.fullmatch(script.strip()) if isinstance(script, str) else None
+    if not match or not _KARMA_BUILDER_RE.search(indexer.read_text(_join(base_dir, "angular.json")) or ""):
+        return None
+    args = match["args"]
+    karma_config = _strip_js_comments(indexer.read_text(_join(base_dir, "karma.conf.js")) or "")
+    flags = []
+    if "watch" not in args:
+        flags.append("--watch=false")
+    if (
+        "--browsers" not in args
+        and "karma-chrome-launcher" in deps
+        and not re.search(r"Headless|customLaunchers", karma_config)
+    ):
+        flags.append("--browsers=ChromeHeadless")
+    return " ".join(flags) or None
 
 
 # Match module loads before skipping other string literals (including quoted code examples).
@@ -855,7 +918,14 @@ class NodeDetector(BaseDetector):
         elif unit_test_runner:
             context.add_explain(f"Detected Unit Test Runner{scope_label}: {unit_test_runner}")
 
-        e2e_test_runner, e2e_cmd = _detect_node_e2e_runner(indexer, base_dir, deps, scripts, package_manager)
+        karma_flags = _karma_ci_flags(indexer, base_dir, deps, scripts) if test_cmd else None
+        if karma_flags:
+            test_cmd = f"{test_cmd}{' --' if package_manager == 'npm' else ''} {karma_flags}"
+            context.add_explain(f"Karma watches for changes by default{scope_label}: CI runs it with {karma_flags}")
+
+        e2e_test_runner, e2e_cmd = _detect_node_e2e_runner(
+            indexer, base_dir, deps, scripts, package_manager, exclude_dirs
+        )
         if e2e_test_runner:
             context.add_explain(f"Detected E2E Test Runner{scope_label}: {e2e_test_runner} ({e2e_cmd})")
         test_script = scripts.get("test")

@@ -850,7 +850,15 @@ class PythonDetector(BaseDetector):
             context.add_explain(f"Detected Package Manager: pip (via {pyproject_path}, cmd: {install_cmd or 'none'})")
         elif indexer.has_file(setup_py):
             pip_install = True
-            install_cmd = "pip install -e ."
+            # A setup.py often only calls setup(), with the metadata and extras in setup.cfg (HTTPie).
+            cfg_package = _setup_cfg_package(indexer.read_text(_join(base_dir, "setup.cfg")) or "")
+            extra = None
+            if cfg_package is not None:
+                project_name, project_deps, opt_deps = cfg_package
+                extra = _ci_extra(opt_deps)
+                specs = project_deps + (_string_list(opt_deps.get(extra)) if extra else [])
+                installed = _installed_names(specs, project_name, opt_deps)
+            install_cmd = f"pip install -e '.[{extra}]'" if extra else "pip install -e ."
             cache_dependency_path = setup_py
             context.add_explain(f"Detected Package Manager: pip (via {setup_py}, cmd: {install_cmd})")
 

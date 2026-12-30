@@ -1,7 +1,7 @@
 # ==============================================================================
 # Dockerfile for Heurix (hx) - Deterministic Codebase Scanner & YAML Synthesizer
 # ==============================================================================
-FROM python:3.12-slim AS builder
+FROM python:3.12-alpine AS builder
 
 WORKDIR /app
 
@@ -16,9 +16,9 @@ COPY src ./src
 RUN pip wheel --no-deps --no-build-isolation --no-cache-dir -w /app/dist .
 
 # ==============================================================================
-# Production Runtime Stage
+# Production Runtime Stage (Alpine: about a third of the Debian image's size)
 # ==============================================================================
-FROM python:3.12-slim AS runner
+FROM python:3.12-alpine AS runner
 
 LABEL org.opencontainers.image.title="Heurix" \
       org.opencontainers.image.description="Deterministic Codebase Scanner & Automated YAML Synthesizer" \
@@ -32,18 +32,13 @@ ENV PYTHONUNBUFFERED=1 \
     PATH="/home/heurix/.local/bin:${PATH}"
 
 # Install git for repo detection & create non-root user
-RUN apt-get update && \
-    apt-get install -y --no-install-recommends git ca-certificates && \
-    apt-get clean && \
-    rm -rf /var/lib/apt/lists/* /var/cache/apt/* /var/log/* /tmp/* && \
-    useradd -u 10001 -m -s /bin/bash heurix
+RUN apk add --no-cache git ca-certificates && \
+    adduser -D -u 10001 heurix
 
-# Copy wheel from builder and install
+# Copy wheel from builder and install, with Jinja2 for repositories that have their own templates
 COPY --from=builder /app/dist/*.whl /tmp/
-RUN pip install --no-cache-dir /tmp/*.whl && \
-    rm -rf /tmp/*.whl && \
-    find /usr/local/lib/python3.12 -type d -name "__pycache__" -prune -exec rm -rf {} + && \
-    find /usr/local/lib/python3.12 -type f -name "*.pyc" -delete
+RUN pip install --no-cache-dir --no-compile "$(ls /tmp/heurix-*.whl)[templates]" && \
+    rm -rf /tmp/*.whl
 
 # Setup workspace mount target
 USER heurix

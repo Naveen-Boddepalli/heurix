@@ -13,13 +13,11 @@ import venv
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parent.parent
-MAX_MB = 3.0
-# MarkupSafe's compiled speedups are optional, and it falls back to pure Python.
-NATIVE_ALLOWED = {"markupsafe"}
+MAX_MB = 2.0
 
 
 def measure(site: Path) -> tuple[dict[str, int], list[str]]:
-    """Return bytes per top-level entry and the compiled modules outside the allowed packages."""
+    """Return bytes per top-level entry and the compiled modules."""
     sizes: dict[str, int] = {}
     native: list[str] = []
     for file in site.rglob("*"):
@@ -27,7 +25,7 @@ def measure(site: Path) -> tuple[dict[str, int], list[str]]:
             continue
         relative = file.relative_to(site)
         sizes[relative.parts[0]] = sizes.get(relative.parts[0], 0) + file.stat().st_size
-        if file.suffix in {".so", ".pyd", ".dylib"} and relative.parts[0] not in NATIVE_ALLOWED:
+        if file.suffix in {".so", ".pyd", ".dylib"}:
             native.append(relative.as_posix())
     return sizes, sorted(native)
 

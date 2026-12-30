@@ -203,7 +203,7 @@ def test_packaging_wheel_homebrew_docker_and_workflows(tmp_path: Path) -> None:
     assert project["version"] == "1.1.0"
     assert project["requires-python"] == ">=3.10"
     assert project["scripts"] == {"hx": "heurix.cli:app", "heurix": "heurix.cli:app"}
-    assert "jinja2>=3.1.6" in project["dependencies"]
+    assert project["optional-dependencies"]["templates"] == ["jinja2>=3.1.6"]
 
     # 2. Offline wheel build & contents check (templates/**/*.j2 + Requires-Dist)
     wheel_dir = tmp_path / "wheelhouse"
@@ -257,7 +257,6 @@ def test_packaging_wheel_homebrew_docker_and_workflows(tmp_path: Path) -> None:
         assert "Name: heurix" in metadata_text
         assert f"Version: {project['version']}" in metadata_text
         assert "Requires-Python: >=3.10" in metadata_text
-        assert "Requires-Dist: jinja2>=3.1.6" in metadata_text
         assert "rich>=13.0.0" in project["optional-dependencies"]["rich"]
         # Heavy dependencies Heurix dropped must not come back as requirements.
         required = [
@@ -272,6 +271,8 @@ def test_packaging_wheel_homebrew_docker_and_workflows(tmp_path: Path) -> None:
             "pygments",
             "markdown-it-py",
             "mdurl",
+            "jinja2",
+            "markupsafe",
         ):
             assert not any(dropped in line for line in required), f"{dropped} is a runtime dependency again"
 
@@ -360,10 +361,12 @@ def test_packaging_wheel_homebrew_docker_and_workflows(tmp_path: Path) -> None:
     assert "COPY pyproject.toml README.md ./" in dockerfile_text
     assert "COPY src ./src" in dockerfile_text
     assert "pip wheel --no-deps --no-build-isolation --no-cache-dir -w /app/dist ." in dockerfile_text
-    assert "useradd -u 10001" in dockerfile_text
+    assert "adduser -D -u 10001" in dockerfile_text
     builder, user, runtime = dockerfile_text.partition("USER heurix")
     assert user and "RUN hx --version" in runtime
-    _, install, cleanup = builder.partition("RUN pip install --no-cache-dir /tmp/*.whl")
+    _, install, cleanup = builder.partition(
+        'RUN pip install --no-cache-dir --no-compile "$(ls /tmp/heurix-*.whl)[templates]"'
+    )
     assert install and "|| true" not in cleanup
     assert 'ENTRYPOINT ["hx"]' in dockerfile_text
 

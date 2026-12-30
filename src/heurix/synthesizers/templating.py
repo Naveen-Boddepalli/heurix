@@ -1,20 +1,25 @@
 """
-Sandboxed Jinja2 template rendering engine and containment-guarded loaders for Heurix.
+YAML formatting helpers and template rendering for Heurix.
+
+Bundled templates render in plain Python (builtin_templates.py). Repositories with their own
+templates render through sandboxed Jinja2 (custom_templates.py), an optional dependency.
 """
 
 from __future__ import annotations
 
 import io
-from collections.abc import Callable, Mapping, Sequence
+from collections.abc import Mapping, Sequence
 from pathlib import Path
 from typing import Any
 
-from jinja2 import ChoiceLoader, FileSystemLoader, PackageLoader, StrictUndefined
-from jinja2.loaders import split_template_path
-from jinja2.sandbox import ImmutableSandboxedEnvironment
 from ruamel.yaml import YAML
+from ruamel.yaml.error import YAMLError
 
 from heurix.core.model import Model
+
+
+class TemplateError(Exception):
+    """A repository's own template can't be rendered."""
 
 
 def _make_yaml() -> YAML:
@@ -85,87 +90,55 @@ def normalize_yaml(rendered: str) -> str:
     return buf.getvalue()
 
 
-class SafeFileSystemLoader(FileSystemLoader):
-    """FileSystemLoader enforcing strict repo_root containment even across symlinks (SEC-01)."""
-
-    def __init__(
-        self,
-        searchpath: str | Path,
-        repo_root: str | Path,
-        encoding: str = "utf-8",
-    ) -> None:
-        self.repo_root_resolved = Path(repo_root).resolve()
-        super().__init__(str(searchpath), encoding=encoding, followlinks=False)
-
-    def get_source(self, environment: Any, template: str) -> tuple[str, str, Callable[[], bool]]:
-        pieces = split_template_path(template)
-        for searchpath in self.searchpath:
-            candidate = Path(searchpath).joinpath(*pieces)
-            if not candidate.resolve().is_relative_to(self.repo_root_resolved):
-                raise ValueError(
-                    f"Path traversal security violation: template '{template}' resolves outside repository root '{self.repo_root_resolved}'"
-                )
-
-        contents, filename, uptodate = super().get_source(environment, template)
-        resolved = Path(filename).resolve()
-        if not resolved.is_relative_to(self.repo_root_resolved):
-            raise ValueError(
-                f"Path traversal security violation: template '{template}' resolves outside repository root '{self.repo_root_resolved}'"
-            )
-        return contents, filename, uptodate
-
-
-def create_template_environment(
-    repo_root: str | Path | None = None,
-    templates_dir: str | None = None,
-) -> ImmutableSandboxedEnvironment:
+def resolve_templates_dir(repo_root: str | Path | None = None, templates_dir: str | None = None) -> Path | None:
     """
-    Create a hardened ImmutableSandboxedEnvironment with ChoiceLoader.
-
-    Optional repo-local templates (.heurix/templates/ or [engine].templates_dir) are checked
-    first via SafeFileSystemLoader after verifying containment within repo_root, falling back
-    to bundled PackageLoader("heurix", "templates").
+    The repository's own template directory (.heurix/templates/ or [engine].templates_dir), or None
+    when it doesn't exist. Raises ValueError when it resolves outside repo_root (SEC-01).
     """
-    loaders: list[Any] = []
     explicit_dir = templates_dir.strip() if isinstance(templates_dir, str) and templates_dir.strip() else None
 
-    if repo_root is not None and str(repo_root).strip():
-        root_resolved = Path(repo_root).resolve()
-        rel_dir = explicit_dir if explicit_dir is not None else ".heurix/templates"
-        candidate = root_resolved / rel_dir
-        candidate_resolved = candidate.resolve()
+    if repo_root is None or not str(repo_root).strip():
+        if explicit_dir is not None:
+            raise ValueError(
+                f"Path traversal security violation: templates_dir '{explicit_dir}' cannot be resolved without repo_root"
+            )
+        return None
 
-        if (
-            explicit_dir is not None
-            or candidate.exists()
-            or candidate.is_symlink()
-            or not candidate_resolved.is_relative_to(root_resolved)
-        ):
-            if not candidate_resolved.is_relative_to(root_resolved):
-                raise ValueError(
-                    f"Path traversal security violation: templates_dir '{rel_dir}' resolves outside repository root '{repo_root}'"
-                )
-
-        if candidate_resolved.exists() and candidate_resolved.is_dir():
-            loaders.append(SafeFileSystemLoader(candidate_resolved, repo_root=root_resolved))
-    elif explicit_dir is not None:
+    root_resolved = Path(repo_root).resolve()
+    rel_dir = explicit_dir if explicit_dir is not None else ".heurix/templates"
+    resolved = (root_resolved / rel_dir).resolve()
+    if not resolved.is_relative_to(root_resolved):
         raise ValueError(
-            f"Path traversal security violation: templates_dir '{explicit_dir}' cannot be resolved without repo_root"
+            f"Path traversal security violation: templates_dir '{rel_dir}' resolves outside repository root '{repo_root}'"
         )
+    return resolved if resolved.is_dir() else None
 
-    loaders.append(PackageLoader("heurix", "templates"))
-    env = ImmutableSandboxedEnvironment(
-        loader=ChoiceLoader(loaders),
-        autoescape=False,
-        undefined=StrictUndefined,
-        trim_blocks=True,
-        lstrip_blocks=True,
-        keep_trailing_newline=True,
-    )
-    env.filters["yaml_scalar"] = yaml_scalar
-    env.filters["yaml_block"] = yaml_block
-    env.filters["yaml_inline_list"] = yaml_inline_list
-    return env
+
+def _render_custom(
+    template_name: str,
+    context: Mapping[str, Any],
+    local_dir: Path,
+    repo_root: str | Path | None,
+    templates_dir: str | None,
+    normalize: bool,
+) -> str:
+    try:
+        from jinja2 import TemplateError as Jinja2Error
+
+        from heurix.synthesizers.custom_templates import create_template_environment
+    except ModuleNotFoundError as e:
+        if (e.name or "").partition(".")[0] not in {"jinja2", "markupsafe"}:
+            raise
+        raise TemplateError(
+            f"This repository has its own templates in '{local_dir}', and rendering them needs Jinja2. "
+            'Install it with: pip install "heurix[templates]"'
+        ) from e
+    env = create_template_environment(repo_root=repo_root, templates_dir=templates_dir)
+    try:
+        rendered = env.get_template(template_name).render(**context)
+        return normalize_yaml(rendered) if normalize else rendered
+    except (Jinja2Error, YAMLError) as e:
+        raise TemplateError(f"Can't render '{template_name}' with the templates in '{local_dir}': {e}") from e
 
 
 def render_yaml_template(
@@ -177,13 +150,15 @@ def render_yaml_template(
     normalize: bool = True,
 ) -> str:
     """
-    Render a Jinja2 YAML template inside ImmutableSandboxedEnvironment and optionally
-    normalize the AST via round-trip ruamel.yaml.
+    Render a YAML template, preferring the repository's own version of it, and optionally
+    normalize the result via round-trip ruamel.yaml.
     """
-    env = create_template_environment(repo_root=repo_root, templates_dir=templates_dir)
-    template = env.get_template(template_name)
     plain_context = _to_plain_data(dict(context_data))
-    rendered = template.render(**plain_context)
-    if normalize:
-        return normalize_yaml(rendered)
-    return rendered
+    local_dir = resolve_templates_dir(repo_root, templates_dir)
+    if local_dir is not None and any(local_dir.iterdir()):
+        return _render_custom(template_name, plain_context, local_dir, repo_root, templates_dir, normalize)
+
+    from heurix.synthesizers.builtin_templates import render_builtin
+
+    rendered = render_builtin(template_name, plain_context)
+    return normalize_yaml(rendered) if normalize else rendered

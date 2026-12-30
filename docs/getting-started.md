@@ -12,7 +12,7 @@ pipx install heurix
 pip install heurix
 ```
 
-The default install uses plain text and line-based prompts. For styled tables, colorized diffs and progress indicators, use `pipx install "heurix[rich]"`. For styled output and arrow-key menus, use `pipx install "heurix[interactive]"`.
+The default install uses plain text and line-based prompts. For styled tables, colorized diffs and progress indicators, use `pipx install "heurix[rich]"`. For styled output and arrow-key menus, use `pipx install "heurix[interactive]"`. If your repository has its own templates in `.heurix/templates/`, install `heurix[templates]`. The GitHub Action and Docker image already include it.
 
 Or install via the standalone shell script:
 

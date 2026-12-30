@@ -1337,6 +1337,7 @@ def test_ci_template_decoupling_and_local_override(tmp_path: Path):
 
     from heurix.core.context import MonorepoPackage
     from heurix.core.validator import PreflightValidator
+    from heurix.synthesizers.custom_templates import create_template_environment
     from heurix.synthesizers.github_actions import (
         ACTION_VERSIONS,
         MATRIX_VERSION_KEYS,
@@ -1346,7 +1347,6 @@ def test_ci_template_decoupling_and_local_override(tmp_path: Path):
         _scope_services_for_units,
         sanitize_job_id,
     )
-    from heurix.synthesizers.templating import create_template_environment
 
     # Preserved module-level exports
     assert "actions/checkout" in ACTION_VERSIONS
@@ -1818,8 +1818,8 @@ def test_dependabot_template_decoupling(tmp_path: Path):
 
     from heurix.core.context import MonorepoPackage
     from heurix.core.validator import PreflightValidator
+    from heurix.synthesizers.custom_templates import create_template_environment
     from heurix.synthesizers.maintenance import ECOSYSTEM_MAP, MaintenanceSynthesizer, _normalize_dir
-    from heurix.synthesizers.templating import create_template_environment
 
     assert ECOSYSTEM_MAP["python"] == "pip"
     assert _normalize_dir("./apps/web/") == "/apps/web"

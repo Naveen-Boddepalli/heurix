@@ -41,6 +41,10 @@ Several detection fixes change which jobs a new workflow gets. Run `hx generate 
 - Workflow and job defaults such as `shell: bash` no longer cause duplicate CI or false drift reports for standalone Node tests.
 - `hx check` now reports drift when generated CI sets up Node but omits or disables the standalone `node --test` step.
 - Heurix detects standalone JavaScript suites that import `node:test` without a `package.json`. It runs `node --test` without installing or caching dependencies, ignores hidden files and folders as Node does, and preserves existing workflows that already cover the suite on pushes and pull requests (#79).
+- Angular projects that test with Karma now run it once in headless Chrome. Before, `ng test` kept watching for changes until the job timed out.
+- Python packages with a `setup.py` and their extras in `setup.cfg` now install their test extra in CI.
+- Projects that use `@playwright/test` only to launch browsers from another test runner no longer get an E2E job that fails.
+- `hx generate` now also warns about actions missing from `actions.lock` when it creates a workflow the lockfile already lists.
 
 ## 1.0.0 — 2026-12-19
 

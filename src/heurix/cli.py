@@ -308,6 +308,20 @@ def _run_generate(
     except LockfileError:
         lock = None  # `hx check` reports an unreadable lockfile
 
+    def _warn_unlocked(rel_path: str, content: str) -> None:
+        if not lock or not lock.covers(rel_path):
+            return
+        unlocked = lock.missing(rel_path, workflow_action_refs(merger.yaml.load(content)))
+        if unlocked:
+            console.print(
+                f"[yellow]⚠ {escape(rel_path)} is in {LOCKFILE_PATH}, which has no entry for: "
+                f"{escape(', '.join(unlocked))}[/yellow]"
+            )
+            console.print(
+                f"  [dim]After writing, run '{LOCK_COMMAND}' and commit the lockfile, or the workflow "
+                "fails at job start.[/dim]"
+            )
+
     for rel_path, new_content in synthesized.items():
         target_file = _resolve_or_exit(repo_path, rel_path)
         if target_file.exists():
@@ -367,17 +381,7 @@ def _run_generate(
                     "'permissions:' block.[/dim]"
                 )
 
-            if lock and lock.covers(rel_path):
-                unlocked = lock.missing(rel_path, workflow_action_refs(merger.yaml.load(merged_content)))
-                if unlocked:
-                    console.print(
-                        f"[yellow]⚠ {escape(rel_path)} is in {LOCKFILE_PATH}, which has no entry for: "
-                        f"{escape(', '.join(unlocked))}[/yellow]"
-                    )
-                    console.print(
-                        f"  [dim]After writing, run '{LOCK_COMMAND}' and commit the lockfile, or the workflow "
-                        "fails at job start.[/dim]"
-                    )
+            _warn_unlocked(rel_path, merged_content)
 
             if diff:
                 _render_diff(rel_path, existing_content, merged_content)
@@ -400,6 +404,7 @@ def _run_generate(
 
             files_to_write[rel_path] = merged_content
         else:
+            _warn_unlocked(rel_path, new_content)
             if diff:
                 _render_diff(rel_path, "", new_content)
             files_to_write[rel_path] = new_content

@@ -2,7 +2,7 @@
 
 All notable changes to Heurix (`hx`) are documented here.
 
-## 1.1.0 — 2026-12-29
+## 1.1.0 — 2026-12-30
 
 ### Upgrading from 1.0.0
 
@@ -15,7 +15,6 @@ Several detection fixes change which jobs a new workflow gets. Run `hx generate 
 ### Changed
 
 - The default Python installation is now under 2 MB, down from about 8 MB. It uses plain terminal output without Rich, Pygments or Markdown rendering dependencies, and needs Jinja2 only for a repository's own templates. Install `heurix[rich]` for styled output or `heurix[interactive]` for styling and arrow-key menus.
-
 - The Docker image is based on Alpine and downloads about 26 MB, down from about 78 MB. It has `sh` but no longer `bash`.
 
 ### Fixed

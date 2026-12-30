@@ -116,5 +116,4 @@ jobs:
         uses: softprops/action-gh-release@b8fc24e13ab96efed5a0dd7ec0e96411a26065e3  # v3
         with:
           files: dist/*
-          fail_on_unmatched_files: false
-          generate_release_notes: true
+          fail_on_unmatched_files: false  # no generate_release_notes: it replaces hand-written notes

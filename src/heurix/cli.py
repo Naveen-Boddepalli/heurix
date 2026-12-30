@@ -23,6 +23,7 @@ from heurix.core.validator import PreflightValidator
 from heurix.core.yamlstyle import prefer_double_quotes
 from heurix.detectors import K8S_NO_INTENT, analyze_repository
 from heurix.synthesizers import synthesize_all
+from heurix.synthesizers.templating import TemplateError
 from heurix.ui.cliparse import CommandLine, option
 from heurix.ui.console import (
     print_banner,
@@ -103,17 +104,20 @@ def _synthesize_or_exit(
     include_dependabot: bool,
     out: Console | None = None,
 ) -> dict[str, str]:
-    """Run synthesize_all() and exit cleanly with code 1 on SEC-01 template/path ValueError."""
+    """Run synthesize_all() and exit cleanly with code 1 on template errors and SEC-01 path ValueErrors."""
     try:
         return synthesize_all(
             context,
             include_k8s=include_k8s,
             include_dependabot=include_dependabot,
         )
+    except TemplateError as e:
+        (out or console).print(f"[bold red]Template error:[/bold red] {escape(str(e))}")
+        raise Exit(1) from e
     except ValueError as e:
         (out or console).print(
             Panel.fit(
-                f"[bold red]Security Error:[/bold red] {e}",
+                f"[bold red]Security Error:[/bold red] {escape(str(e))}",
                 title="Template / Path Security Error",
                 border_style="red",
             )
@@ -756,7 +760,7 @@ def init(
 [engine]
 runner = "ubuntu-latest"
 non_destructive = true
-# templates_dir = ".heurix/templates"  # Repo-local Jinja2 override directory (contained inside repo)
+# templates_dir = ".heurix/templates"  # your own Jinja2 templates; needs heurix[templates]
 
 [ci]
 include_dependabot = true

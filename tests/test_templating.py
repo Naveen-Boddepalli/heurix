@@ -24,13 +24,12 @@ else:  # pragma: no cover
 
 
 def test_templating_choice_loader_and_sandbox_blocks_escapes(tmp_path: Path) -> None:
-    from heurix.synthesizers.templating import SafeFileSystemLoader, create_template_environment
+    from heurix.synthesizers.custom_templates import SafeFileSystemLoader, create_template_environment
 
-    # Verify pyproject.toml declares jinja2>=3.1.6 and package-data for templates/**/*.j2
+    # Verify pyproject.toml offers jinja2>=3.1.6 as an extra and package-data for templates/**/*.j2
     pyproject_path = Path(__file__).resolve().parents[1] / "pyproject.toml"
     pyproject_data = tomllib.loads(pyproject_path.read_text(encoding="utf-8"))
-    deps = pyproject_data["project"]["dependencies"]
-    assert any(d.lower().startswith("jinja2>=3.1.6") for d in deps), f"Missing jinja2>=3.1.6 in {deps}"
+    assert pyproject_data["project"]["optional-dependencies"]["templates"] == ["jinja2>=3.1.6"]
     pkg_data = pyproject_data["tool"]["setuptools"]["package-data"]["heurix"]
     assert "templates/**/*.j2" in pkg_data
 
@@ -168,8 +167,8 @@ class _DummyStepModel(Model):
 
 
 def test_templating_yaml_filters_and_roundtrip_normalization(tmp_path: Path) -> None:
+    from heurix.synthesizers.custom_templates import create_template_environment
     from heurix.synthesizers.templating import (
-        create_template_environment,
         normalize_yaml,
         render_yaml_template,
         yaml_block,
@@ -333,7 +332,7 @@ def test_templating_yaml_filters_and_roundtrip_normalization(tmp_path: Path) -> 
 
 
 def test_templating_wheel_packaging_includes_j2_templates(tmp_path: Path) -> None:
-    from heurix.synthesizers.templating import create_template_environment
+    from heurix.synthesizers.custom_templates import create_template_environment
 
     repo_root = Path(__file__).resolve().parents[1]
     env = create_template_environment()

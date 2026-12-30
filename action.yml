@@ -74,7 +74,7 @@ runs:
         if [ -n "$HX_VERSION" ]; then
           "$venv/bin/python" -m pip install --quiet --disable-pip-version-check "heurix[templates]==$HX_VERSION"
         else
-          "$venv/bin/python" -m pip install --quiet --disable-pip-version-check "$HX_SOURCE[templates]"
+          "$venv/bin/python" -m pip install --quiet --disable-pip-version-check "${HX_SOURCE}[templates]"
         fi
         echo "$venv/bin" >> "$GITHUB_PATH"
         "$venv/bin/hx" --version
